@@ -47,6 +47,7 @@ spec:
           args:
             - serve
             - {{ printf "-public-url=%s" .Values.publicURL | quote }}
+            - {{ printf "-team-name=%s" (required "teamName is required" .Values.teamName) | quote }}
             - {{ printf "-bucket=%s" (required "s3.bucket is required" $s3.bucket) | quote }}
             {{- with $s3.endpoint }}
             - {{ printf "-s3-endpoint=%s" . | quote }}

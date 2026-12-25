@@ -54,6 +54,7 @@ the AWS configuration files.
 
 Example:
   logbox serve -public-url https://logs.example.com -bucket logs \
+    -team-name "Acme support" \
     -github-team acme/log-readers -github-repos acme/app,acme/docs \
     -github-client-id Iv1.8a61f9b3a7aba766 \
     -github-private-key-file key.pem -github-client-secret-file secret \
@@ -134,6 +135,7 @@ func serve(args []string) error {
 	flags := flag.NewFlagSet("logbox serve", flag.ContinueOnError)
 	listen := flags.String("listen", ":8080", "`address` to listen on")
 	publicURL := flags.String("public-url", "", "base `URL` for links to uploads (required)")
+	teamName := flags.String("team-name", "", "`name` of the team, as shown on the upload page (required)")
 	flags.StringVar(&storeCfg.Bucket, "bucket", "", "S3 bucket `name` (required)")
 	flags.StringVar(&storeCfg.Endpoint, "s3-endpoint", "", "`URL` of an S3-compatible server, instead of AWS")
 	flags.BoolVar(&storeCfg.PathStyle, "s3-path-style", false, "put the bucket name in the URL path")
@@ -193,7 +195,7 @@ func serve(args []string) error {
 	if cleanupCfg.ClosedLimit <= 0 || cleanupCfg.UnreferencedLimit <= 0 || cleanupCfg.Interval <= 0 {
 		return errors.New("-keep-closed, -keep-unreferenced and -cleanup-interval must be greater than zero")
 	}
-	for _, name := range []string{"github-client-id", "github-private-key-file", "github-client-secret-file", "cookie-key-file"} {
+	for _, name := range []string{"team-name", "github-client-id", "github-private-key-file", "github-client-secret-file", "cookie-key-file"} {
 		if flags.Lookup(name).Value.String() == "" {
 			return fmt.Errorf("-%s is required", name)
 		}
@@ -231,12 +233,15 @@ func serve(args []string) error {
 	defer cleanup.Wait()
 	defer stop() // ends the cleanup if the server fails
 	return server.New(server.Config{
-		PublicURL:      strings.TrimRight(public.String(), "/"),
-		CookieKey:      cookieKey,
-		MaxFileSize:    *maxFile << 20,
-		MaxTotalSize:   *maxTotal << 30,
-		UploadsPerHour: *perHour,
-		TrustedProxies: trustedProxies,
+		PublicURL:        strings.TrimRight(public.String(), "/"),
+		TeamName:         *teamName,
+		CookieKey:        cookieKey,
+		MaxFileSize:      *maxFile << 20,
+		MaxTotalSize:     *maxTotal << 30,
+		UploadsPerHour:   *perHour,
+		TrustedProxies:   trustedProxies,
+		KeepClosed:       cleanupCfg.ClosedLimit,
+		KeepUnreferenced: cleanupCfg.UnreferencedLimit,
 	}, st, gh, log).Serve(ctx, listener)
 }
 

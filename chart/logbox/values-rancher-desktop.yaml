@@ -9,6 +9,8 @@
 # `logbox login` accepts http:// only for localhost.
 publicURL: http://localhost
 
+teamName: Rancher Desktop
+
 # Replace these with the settings of your GitHub App for testing. See values.yaml
 # for how to create the secret.
 github:

@@ -11,6 +11,10 @@
 # links to uploads start with it. The Ingress uses its host name.
 publicURL: ""
 
+# Name of the team that receives the logs, such as Rancher Desktop. The upload
+# page shows it, as in "Send logs to the Rancher Desktop team".
+teamName: ""
+
 # Logbox needs a GitHub App that is installed in the organization of the team and
 # can read the repos below. Settings of the app:
 #   Callback URL               <publicURL>/auth/callback

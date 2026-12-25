@@ -50,6 +50,8 @@ const (
 type Config struct {
 	// PublicURL is the base URL for links to uploads, without a trailing slash.
 	PublicURL string
+	// TeamName is the display name of the GitHub team, for the upload page.
+	TeamName string
 	// CookieKey signs the cookies.
 	CookieKey      []byte
 	MaxFileSize    int64
@@ -57,6 +59,10 @@ type Config struct {
 	UploadsPerHour int
 	// TrustedProxies are the peers whose X-Forwarded-For header counts.
 	TrustedProxies []netip.Prefix
+	// KeepClosed and KeepUnreferenced are the cleanup's retention times. The
+	// server only shows them on the upload page.
+	KeepClosed       time.Duration
+	KeepUnreferenced time.Duration
 }
 
 // Server accepts uploads and lets team members download them.
@@ -104,6 +110,9 @@ func New(cfg Config, st *store.Store, gh *github.Client, log *slog.Logger) *Serv
 // cleanup.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.page)
+	mux.HandleFunc("GET /page.css", pageFile("page.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /page.js", pageFile("page.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("PUT /{filename...}", s.upload)
 	mux.HandleFunc("GET /{uuid}", s.download)
 	mux.HandleFunc("GET "+callbackPath, s.callback)

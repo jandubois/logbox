@@ -79,9 +79,12 @@ func newFixtureWith(t *testing.T, s3 *s3test.Server, endpoint, publicURL string)
 	key := strings.Repeat("cookie-key", 4)
 	f.private = []string{key, "secret-name", "127.0.0.1:", "192.0.2."}
 	f.testServer = startWithGitHub(t, endpoint, Config{
-		PublicURL:      publicURL,
-		CookieKey:      []byte(key),
-		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+		PublicURL:        publicURL,
+		CookieKey:        []byte(key),
+		TrustedProxies:   []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+		TeamName:         "R&D",
+		KeepClosed:       90 * 24 * time.Hour,
+		KeepUnreferenced: 7 * 24 * time.Hour,
 	}, f.client,
 		func() time.Time { return time.Now().Add(time.Duration(f.skew.Load())) })
 	t.Cleanup(func() {

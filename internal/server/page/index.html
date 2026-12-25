@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!--
+SPDX-License-Identifier: Apache-2.0
+SPDX-FileCopyrightText: SUSE LLC
+SPDX-FileCopyrightText: The Rancher Desktop Authors
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Send logs to the {{.TeamName}} team</title>
+  <link rel="stylesheet" href="/page.css">
+  <script type="module" src="/page.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Send logs to the {{.TeamName}} team</h1>
+
+    <div aria-live="polite">
+      <div id="results"></div>
+      <p id="error"></p>
+    </div>
+    <template id="result">
+      <div class="result">
+        <p>Uploaded <span class="filename"></span>. Paste this link into your GitHub issue:</p>
+        <p><span class="link"></span> <button type="button">Copy</button></p>
+      </div>
+    </template>
+
+    <!-- The script shows the box, because the box doesn't work without it. -->
+    <div id="box" data-max-bytes="{{.MaxBytes}}" hidden>
+      <p>Drop a file here, or <button type="button" id="choose">Choose file</button></p>
+      <p>Up to {{.MaxMiB}} MiB. Several files? Zip them first.</p>
+      <input type="file" id="file" hidden>
+    </div>
+    <div id="upload" hidden>
+      <span id="filename"></span>
+      <progress id="progress" aria-labelledby="filename"></progress>
+      <span id="percentage"></span>
+      <button type="button" id="cancel">Cancel</button>
+    </div>
+    <noscript>
+      <p>This page needs JavaScript. Without it, you can upload with curl:</p>
+      <p><code>curl --upload-file logs.zip {{.PublicURL}}/</code></p>
+    </noscript>
+
+    <ul>
+      <li>Only members of the {{.TeamName}} team can download your file.</li>
+      <li>We delete it after {{.KeepUnreferenced}}, unless a GitHub issue links to it. In that case, we delete it {{.KeepClosed}} after the issue is closed.</li>
+      <li>To have it deleted sooner, ask in the issue.</li>
+    </ul>
+  </main>
+</body>
+</html>

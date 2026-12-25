@@ -82,9 +82,10 @@ func TestCommandLine(t *testing.T) {
 		"login http://logs.example.com":     {1, "", "must start with https://"},
 		"get https://example.com/" + testID: {1, "", "not logged in to https://example.com,"},
 		"get " + srv.URL + "/" + testID:     {0, testID + "\n", ""},
-		"get " + srv.URL + "/" + testID + " --output -":            {0, "hello", ""},
-		"get --server " + srv.URL + "/ --output file " + testID:    {0, "file\n", ""},
-		"get " + srv.URL + "/" + testID + " --output missing/file": {1, "", "can't create missing/file (no such file or directory)"},
+		"get " + srv.URL + "/" + testID + " --output -":                           {0, "hello", ""},
+		"get --server " + srv.URL + "/ --output file " + testID:                   {0, "file\n", ""},
+		"get " + srv.URL + "/" + testID + " --output missing/file":                {1, "", "can't create missing/file (no such file or directory)"},
+		"serve -bucket b -public-url http://x -github-team a/b -github-repos a/b": {1, "", "-team-name is required"},
 	} {
 		t.Run(args, func(t *testing.T) {
 			cmd, stdout, stderr := logbox(t, srv.URL, strings.Fields(args)...)
