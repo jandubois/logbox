@@ -23,6 +23,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rancher-sandbox/logbox/internal/github"
 	"github.com/rancher-sandbox/logbox/internal/s3test"
 	"github.com/rancher-sandbox/logbox/internal/store"
 )
@@ -45,6 +46,12 @@ func (b *logBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func (b *logBuffer) reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
 }
 
 // check compares the log with want, which has the level and message of each
@@ -76,7 +83,14 @@ type testServer struct {
 // doesn't set.
 func start(t *testing.T, endpoint string, cfg Config) *testServer {
 	t.Helper()
-	cfg.PublicURL = "https://logs.example.com"
+	return startWithGitHub(t, endpoint, cfg, nil, time.Now)
+}
+
+func startWithGitHub(t *testing.T, endpoint string, cfg Config, gh *github.Client, now func() time.Time) *testServer {
+	t.Helper()
+	if cfg.PublicURL == "" {
+		cfg.PublicURL = "https://logs.example.com"
+	}
 	if cfg.MaxFileSize == 0 {
 		cfg.MaxFileSize = 20 * mib
 	}
@@ -95,8 +109,9 @@ func start(t *testing.T, endpoint string, cfg Config) *testServer {
 		t.Fatal(err)
 	}
 	logs := &logBuffer{}
-	s := New(cfg, st, slog.New(slog.NewJSONHandler(logs, nil)))
+	s := New(cfg, st, gh, slog.New(slog.NewJSONHandler(logs, nil)))
 	s.grace = 0
+	s.now, s.members.now = now, now
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx, listener) }()
@@ -189,6 +204,7 @@ func TestInvalidFilename(t *testing.T) {
 		"trailing slash":    "/logs/",
 		"parent directory":  "/logs%2F..",
 		"control character": "/a%0Ab",
+		"bidi control":      "/logs%E2%80%AEzg.exe",
 		"too long":          "/" + strings.Repeat("a", 256),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -274,7 +290,9 @@ func TestSimultaneousUploads(t *testing.T) {
 		if conn, err = net.Dial("tcp", s.address); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = conn.Close() }()
+		// The argument keeps each connection reachable. Otherwise the garbage
+		// collector could close it, which would end the upload.
+		defer func(conn net.Conn) { _ = conn.Close() }(conn)
 		_, _ = io.WriteString(conn, "PUT /file HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n")
 		reader = bufio.NewReader(conn)
 		// The server sends this when it starts to read the body.
@@ -314,7 +332,7 @@ func TestShutdownCleansUp(t *testing.T) {
 	s := start(t, s3.Endpoint, Config{})
 	startPartialUpload(t, s, s3)
 	s.stop()
-	s.logs.check(t, "WARN cutting off uploads that didn't finish before shutdown", "WARN upload cut off")
+	s.logs.check(t, "WARN cutting off transfers that didn't finish before shutdown", "WARN upload cut off")
 	if keys := s3.List(t); len(keys) > 0 {
 		t.Errorf("left behind: %q", keys)
 	}

@@ -45,8 +45,8 @@ func clientAddr(r *http.Request, trusted []netip.Prefix) netip.Prefix {
 	return network
 }
 
-// rateLimiter allows each client a number of uploads per hour. The hour starts
-// with the client's first upload.
+// rateLimiter allows each client a number of uploads or failed logins per hour.
+// The hour starts with the client's first one.
 type rateLimiter struct {
 	limit      int
 	maxClients int
@@ -66,7 +66,18 @@ func newRateLimiter(limit int) *rateLimiter {
 	return &rateLimiter{limit: limit, maxClients: maxClients, clients: map[netip.Prefix]*window{}}
 }
 
-// allow counts an upload and returns 0, or returns how long the client has to
+// wait returns how long the client has to wait, without counting anything.
+func (l *rateLimiter) wait(client netip.Prefix) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.clients[client]
+	if w == nil || w.count < l.limit {
+		return 0
+	}
+	return max(0, time.Until(w.start.Add(time.Hour)))
+}
+
+// allow counts an attempt and returns 0, or returns how long the client has to
 // wait.
 func (l *rateLimiter) allow(client netip.Prefix) time.Duration {
 	l.mu.Lock()

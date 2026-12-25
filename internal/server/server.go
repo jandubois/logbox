@@ -21,11 +21,12 @@ import (
 	"unicode"
 	"uuid"
 
+	"github.com/rancher-sandbox/logbox/internal/github"
 	"github.com/rancher-sandbox/logbox/internal/store"
 )
 
 const (
-	// stallTimeout is how long a client may go without sending anything.
+	// stallTimeout is how long a client or S3 may go without making progress.
 	stallTimeout = time.Minute
 	// uploadTimeout limits the whole upload, however steadily the client sends.
 	// The rest of store.PutTimeout is for S3 to finish.
@@ -40,12 +41,17 @@ const (
 	shutdownGrace = 20 * time.Second
 
 	maxFilename = 255
+	// maxFailedLogins is per hour and client address. GitHub limits how many
+	// requests we can send, and anonymous clients must not use them all up.
+	maxFailedLogins = 30
 )
 
 // Config holds the server's settings.
 type Config struct {
 	// PublicURL is the base URL for links to uploads, without a trailing slash.
-	PublicURL      string
+	PublicURL string
+	// CookieKey signs the cookies.
+	CookieKey      []byte
 	MaxFileSize    int64
 	MaxTotalSize   int64
 	UploadsPerHour int
@@ -53,37 +59,54 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 }
 
-// Server accepts uploads.
+// Server accepts uploads and lets team members download them.
 type Server struct {
-	cfg     Config
-	store   *store.Store
-	log     *slog.Logger
-	limiter *rateLimiter
-	grace   time.Duration
-	uploads sync.WaitGroup
-	slots   chan struct{} // holds one element per upload in progress
+	cfg          Config
+	store        *store.Store
+	github       *github.Client
+	members      *members
+	log          *slog.Logger
+	limiter      *rateLimiter // for uploads
+	failedLogins *rateLimiter
+	cookiePrefix string // not empty if cookies need HTTPS
+	now          func() time.Time
+	grace        time.Duration
+	transfers    sync.WaitGroup // uploads and downloads
+	slots        chan struct{}  // holds one element per upload in progress
 
 	mu       sync.Mutex
 	reserved int64 // bytes set aside for uploads in progress
 }
 
 // New returns a Server that keeps its uploads in st.
-func New(cfg Config, st *store.Store, log *slog.Logger) *Server {
+func New(cfg Config, st *store.Store, gh *github.Client, log *slog.Logger) *Server {
+	cookiePrefix := ""
+	if strings.HasPrefix(cfg.PublicURL, "https:") {
+		cookiePrefix = "__Host-"
+	}
 	return &Server{
-		cfg:     cfg,
-		store:   st,
-		log:     log,
-		limiter: newRateLimiter(cfg.UploadsPerHour),
-		grace:   shutdownGrace,
-		slots:   make(chan struct{}, maxUploads),
+		cfg:          cfg,
+		store:        st,
+		github:       gh,
+		members:      newMembers(gh, time.Now),
+		log:          log,
+		limiter:      newRateLimiter(cfg.UploadsPerHour),
+		failedLogins: newRateLimiter(maxFailedLogins),
+		cookiePrefix: cookiePrefix,
+		now:          time.Now,
+		grace:        shutdownGrace,
+		slots:        make(chan struct{}, maxUploads),
 	}
 }
 
-// Serve handles requests until ctx is cancelled. It then gives uploads in
-// progress some time to finish, cuts off the rest, and waits for their cleanup.
+// Serve handles requests until ctx is cancelled. It then gives transfers
+// in progress some time to finish, cuts off the rest, and waits for their
+// cleanup.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /{filename...}", s.upload)
+	mux.HandleFunc("GET /{uuid}", s.download)
+	mux.HandleFunc("GET "+callbackPath, s.callback)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
@@ -100,10 +123,10 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	graceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.grace)
 	defer cancel()
 	if err := srv.Shutdown(graceCtx); err != nil {
-		s.log.Warn("cutting off uploads that didn't finish before shutdown")
+		s.log.Warn("cutting off transfers that didn't finish before shutdown")
 		_ = srv.Close()
 	}
-	s.uploads.Wait()
+	s.transfers.Wait()
 	return nil
 }
 
@@ -118,8 +141,8 @@ func newHTTPServer(handler http.Handler, log *slog.Logger) *http.Server {
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
-	s.uploads.Add(1)
-	defer s.uploads.Done()
+	s.transfers.Add(1)
+	defer s.transfers.Done()
 
 	filename, ok := cleanFilename(r.PathValue("filename"))
 	if !ok {
@@ -140,8 +163,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wait := s.limiter.allow(clientAddr(r, s.cfg.TrustedProxies)); wait > 0 {
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		http.Error(w, "too many uploads from your address, try again later", http.StatusTooManyRequests)
+		refuseTooMany(w, wait, "too many uploads from your address, try again later")
 		return
 	}
 
@@ -180,6 +202,11 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("upload failed", "uuid", id, "error", err)
 		http.Error(w, "storage error", http.StatusInternalServerError)
 	}
+}
+
+func refuseTooMany(w http.ResponseWriter, wait time.Duration, message string) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+	http.Error(w, message, http.StatusTooManyRequests)
 }
 
 func (s *Server) refuseTooLarge(w http.ResponseWriter) {
@@ -221,7 +248,11 @@ func cleanFilename(path string) (string, bool) {
 	case name == "", name == ".", name == "..", len(name) > maxFilename:
 		return "", false
 	}
-	return name, !strings.ContainsFunc(name, unicode.IsControl)
+	return name, !strings.ContainsFunc(name, func(r rune) bool {
+		// Bidi_Control characters can make a file appear to have another
+		// extension.
+		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+	})
 }
 
 // These replace the errors from net/http, because its read errors contain the

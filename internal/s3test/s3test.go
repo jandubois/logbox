@@ -130,6 +130,15 @@ func (s *Server) Get(t *testing.T, key string) []byte {
 	return content
 }
 
+// Delete removes an object.
+func (s *Server) Delete(t *testing.T, key string) {
+	t.Helper()
+	_, err := s.client.DeleteObject(t.Context(), &s3.DeleteObjectInput{Bucket: aws.String(Bucket), Key: &key})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // List returns the keys of all objects, and those of unfinished multipart
 // uploads with the prefix "multipart:".
 func (s *Server) List(t *testing.T) []string {

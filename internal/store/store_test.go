@@ -52,6 +52,14 @@ func TestPut(t *testing.T) {
 			if !bytes.Equal(s3.Get(t, "uploads/"+id+"/data"), data) {
 				t.Error("stored data differs from the upload")
 			}
+			gotInfo, reader, err := st.Get(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = reader.Close() }()
+			if got, err := io.ReadAll(reader); err != nil || !bytes.Equal(got, data) || gotInfo != info {
+				t.Errorf("Get() returned %+v and %d bytes, %v", gotInfo, len(got), err)
+			}
 			infoJSON := s3.Get(t, "uploads/"+id+"/info.json")
 			if len(infoJSON) > MaxInfoSize {
 				t.Errorf("info.json has %d bytes, more than MaxInfoSize", len(infoJSON))
@@ -80,6 +88,20 @@ func TestPut(t *testing.T) {
 	}
 	if keys := s3.List(t); len(keys) != 6 {
 		t.Errorf("want only data and info.json for each upload, got %q", keys)
+	}
+}
+
+func TestGetIncomplete(t *testing.T) {
+	s3 := s3test.Start(t)
+	st := newStore(t, s3)
+	for _, missing := range []string{"data", "info.json"} {
+		if _, err := st.Put(t.Context(), missing, "name", strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+		s3.Delete(t, "uploads/"+missing+"/"+missing)
+		if _, _, err := st.Get(t.Context(), missing); err != ErrNotFound {
+			t.Errorf("without %s: got error %v, want ErrNotFound", missing, err)
+		}
 	}
 }
 

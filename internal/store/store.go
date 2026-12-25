@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 // MaxInfoSize is an upper bound for the size of info.json, given a filename
@@ -36,6 +37,9 @@ const (
 	partSize       = 5 << 20 // the minimum in S3
 	cleanupTimeout = 30 * time.Second
 )
+
+// ErrNotFound means that there is no complete upload with the given id.
+var ErrNotFound = errors.New("upload not found")
 
 // Config says where the bucket is. Region and credentials come from the SDK's
 // default chain.
@@ -76,6 +80,9 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 			o.BaseEndpoint = aws.String(cfg.Endpoint)
 		}
 		o.UsePathStyle = cfg.PathStyle
+		// The SDK doesn't validate the checksum of a file that was stored in
+		// parts, and would log that for each download.
+		o.DisableLogOutputChecksumValidationSkipped = true
 	})
 	uploader := transfermanager.New(client, func(o *transfermanager.Options) {
 		o.PartSizeBytes = partSize
@@ -155,6 +162,36 @@ func (s *Store) put(ctx context.Context, id, filename string, body io.Reader) (I
 		return Info{}, fmt.Errorf("store info.json: %w", err)
 	}
 	return info, nil
+}
+
+// Get opens an upload. The caller must close the returned data. Cancelling ctx
+// also stops the reading of the data.
+func (s *Store) Get(ctx context.Context, id string) (Info, io.ReadCloser, error) {
+	infoObject, err := s.open(ctx, infoKey(id))
+	if err != nil {
+		return Info{}, nil, err
+	}
+	defer func() { _ = infoObject.Close() }()
+	var info Info
+	if err := json.NewDecoder(infoObject).Decode(&info); err != nil {
+		return Info{}, nil, fmt.Errorf("read info.json: %w", err)
+	}
+	data, err := s.open(ctx, dataKey(id))
+	if err != nil {
+		return Info{}, nil, err
+	}
+	return info, data, nil
+}
+
+func (s *Store) open(ctx context.Context, key string) (io.ReadCloser, error) {
+	object, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &key})
+	if _, ok := errors.AsType[*types.NoSuchKey](err); ok {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", key, err)
+	}
+	return object.Body, nil
 }
 
 // Size returns the total size of all stored uploads in bytes. It doesn't count

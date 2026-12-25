@@ -52,12 +52,22 @@ func TestRateLimiter(t *testing.T) {
 				t.Errorf("%s: got a wait of %v, want %v", step, got, want)
 			}
 		}
+		checkWait := func(step string, client netip.Prefix, want time.Duration) {
+			t.Helper()
+			if got := l.wait(client); got != want {
+				t.Errorf("%s: wait() = %v, want %v", step, got, want)
+			}
+		}
+		checkWait("unknown client", a, 0)
 		check("first upload", a, 0)
+		checkWait("below the limit", a, 0)
 		time.Sleep(20 * time.Minute)
 		check("second upload", a, 0)
 		check("third upload", a, 40*time.Minute)
+		checkWait("above the limit", a, 40*time.Minute)
 		check("another client", b, 0)
 		time.Sleep(40 * time.Minute)
+		checkWait("after an hour", a, 0)
 		check("after an hour", a, 0)
 		check("within b's hour", b, 0)
 		check("above b's limit", b, 20*time.Minute)
