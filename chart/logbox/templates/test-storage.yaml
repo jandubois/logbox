@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-FileCopyrightText: The Rancher Desktop Authors
+
+{{- if .Values.testStorage.enabled }}
+{{- $name := printf "%s-test-storage" .Release.Name }}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "logbox.testStorageLabels" . | nindent 4 }}
+data:
+  # Reuse the credentials from the cluster. An upgrade with new ones wouldn't
+  # restart the Pods, so they would keep using the old ones.
+  {{- if $secret }}
+  AWS_ACCESS_KEY_ID: {{ $secret.data.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: {{ $secret.data.AWS_SECRET_ACCESS_KEY }}
+  {{- else }}
+  AWS_ACCESS_KEY_ID: {{ randAlphaNum 20 | b64enc }}
+  AWS_SECRET_ACCESS_KEY: {{ randAlphaNum 40 | b64enc }}
+  {{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "logbox.testStorageLabels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.testStorage.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "logbox.testStorageLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "logbox.testStorageLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "logbox.testStorageLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "logbox.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: versitygw
+          image: docker.io/versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+          # versitygw treats each directory at the top of the volume as a bucket.
+          command:
+            - /bin/sh
+            - -c
+            - mkdir -p /data/logbox && exec versitygw --port :7070 --region us-east-1 --health /_/health posix /data
+          env:
+            - name: ROOT_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}
+                  key: AWS_ACCESS_KEY_ID
+            - name: ROOT_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}
+                  key: AWS_SECRET_ACCESS_KEY
+          ports:
+            - name: s3
+              containerPort: 7070
+          readinessProbe:
+            httpGet:
+              path: /_/health
+              port: s3
+          securityContext:
+            {{- include "logbox.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "logbox.testStorageLabels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "logbox.testStorageLabels" . | nindent 4 }}
+  ports:
+    - name: s3
+      port: 7070
+      targetPort: s3
+---
+# Only logbox may connect to the test storage.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "logbox.testStorageLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "logbox.testStorageLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "logbox.labels" . | nindent 14 }}
+      ports:
+        - port: s3
+{{- end }}

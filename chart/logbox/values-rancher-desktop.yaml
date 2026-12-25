@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-FileCopyrightText: The Rancher Desktop Authors
+
+# Settings for testing on Rancher Desktop, with short retention times. First
+# select the container engine dockerd (moby) and build the image with
+# `make image`.
+
+# `logbox login` accepts http:// only for localhost.
+publicURL: http://localhost
+
+# Replace these with the settings of your GitHub App for testing. See values.yaml
+# for how to create the secret.
+github:
+  team: my-org/my-team
+  clientID: my-client-id
+  repos:
+    - my-org/my-repo
+  secretName: logbox-github
+
+# The network of all Pods in K3s, which includes Traefik.
+trustedProxies:
+  - 10.42.0.0/16
+
+limits:
+  maxTotalGiB: 5
+
+retention:
+  keepClosed: 10m
+  keepUnreferenced: 5m
+  cleanupInterval: 1m
+
+image: logbox:dev
+
+testStorage:
+  enabled: true

@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-FileCopyrightText: The Rancher Desktop Authors
+
+{{- $s3 := .Values.s3 }}
+{{- if .Values.testStorage.enabled }}
+{{- if or $s3.bucket $s3.endpoint $s3.secretName }}
+{{- fail "testStorage.enabled replaces the settings under s3; leave s3.bucket, s3.endpoint and s3.secretName empty, or turn testStorage off" }}
+{{- end }}
+{{- $name := printf "%s-test-storage" .Release.Name }}
+{{- $s3 = dict "bucket" "logbox" "region" "us-east-1" "endpoint" (printf "http://%s:7070" $name) "pathStyle" true "secretName" $name }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "logbox.labels" . | nindent 4 }}
+spec:
+  # Only one copy of logbox may run, even during an update. Logbox counts the
+  # uploads of each client in memory, and also the space for uploads in progress.
+  # Two copies wouldn't see each other's counts, so together they could exceed
+  # the limits.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "logbox.labels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "logbox.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      # Logbox doesn't use the Kubernetes API. EKS adds its own token for an IAM
+      # role, even with this setting.
+      automountServiceAccountToken: false
+      # Shutdown gives transfers 20 seconds to finish. Cleaning up after the
+      # others has two steps of up to 30 seconds each.
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        {{- include "logbox.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: logbox
+          image: {{ .Values.image | quote }}
+          args:
+            - serve
+            - {{ printf "-public-url=%s" .Values.publicURL | quote }}
+            - {{ printf "-bucket=%s" (required "s3.bucket is required" $s3.bucket) | quote }}
+            {{- with $s3.endpoint }}
+            - {{ printf "-s3-endpoint=%s" . | quote }}
+            {{- end }}
+            - -s3-path-style={{ $s3.pathStyle }}
+            - -max-file-mib={{ int64 .Values.limits.maxFileMiB }}
+            - -max-total-gib={{ int64 .Values.limits.maxTotalGiB }}
+            - -uploads-per-hour={{ int64 .Values.limits.uploadsPerHour }}
+            {{- with .Values.trustedProxies }}
+            - {{ printf "-trusted-proxies=%s" (join "," .) | quote }}
+            {{- end }}
+            - {{ printf "-github-team=%s" (required "github.team is required" .Values.github.team) | quote }}
+            - {{ printf "-github-client-id=%s" (required "github.clientID is required" .Values.github.clientID) | quote }}
+            - {{ printf "-github-repos=%s" (required "github.repos is required" (join "," .Values.github.repos)) | quote }}
+            - -github-private-key-file=/etc/logbox/private-key.pem
+            - -github-client-secret-file=/etc/logbox/client-secret
+            - -cookie-key-file=/etc/logbox/cookie-key
+            - {{ printf "-delete-label=%s" .Values.retention.deleteLabel | quote }}
+            - -keep-closed={{ .Values.retention.keepClosed }}
+            - -keep-unreferenced={{ .Values.retention.keepUnreferenced }}
+            - -cleanup-interval={{ .Values.retention.cleanupInterval }}
+            - -dry-run={{ .Values.retention.dryRun }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{ .Values.goMemLimit | quote }}
+            - name: AWS_REGION
+              value: {{ required "s3.region is required" $s3.region | quote }}
+            {{- if $s3.secretName }}
+            {{- range list "AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $s3.secretName }}
+                  key: {{ . }}
+            {{- end }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "logbox.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - name: github
+              mountPath: /etc/logbox
+              readOnly: true
+      volumes:
+        - name: github
+          secret:
+            secretName: {{ required "github.secretName is required" .Values.github.secretName }}
+            defaultMode: 0440

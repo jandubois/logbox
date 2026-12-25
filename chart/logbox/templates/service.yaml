@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-FileCopyrightText: The Rancher Desktop Authors
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "logbox.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "logbox.labels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

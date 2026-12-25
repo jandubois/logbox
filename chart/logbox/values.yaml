@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-FileCopyrightText: The Rancher Desktop Authors
+
+# ---------------------------------------------------------------------------
+# Required settings. Everything that is empty here and not marked as optional
+# needs a value, except that testStorage below replaces the settings under s3.
+# ---------------------------------------------------------------------------
+
+# Address of the service without a path, such as https://logs.example.com. The
+# links to uploads start with it. The Ingress uses its host name.
+publicURL: ""
+
+# Logbox needs a GitHub App that is installed in the organization of the team and
+# can read the repos below. Settings of the app:
+#   Callback URL               <publicURL>/auth/callback
+#   Device flow                on
+#   Webhook                    off
+#   Repository permissions     Issues, read-only
+#   Organization permissions   Members, read-only
+github:
+  # Members of this team can download uploads. Write it as org/team-slug.
+  team: ""
+  # Client ID of the GitHub App.
+  clientID: ""
+  # Issues in these repos decide when logbox deletes an upload. Write each repo
+  # as owner/repo.
+  repos: []
+  # Name of an existing Kubernetes secret in the namespace of the release, with
+  # these keys:
+  #   private-key.pem  private key of the GitHub App
+  #   client-secret    client secret of the GitHub App
+  #   cookie-key       at least 32 random bytes that sign the login cookies
+  # To create it from three files with the same names as the keys:
+  #   openssl rand -out cookie-key 32
+  #   kubectl create secret generic logbox-github --namespace logbox \
+  #     --from-file=private-key.pem --from-file=client-secret --from-file=cookie-key
+  # Logbox reads the secret only when it starts. To restart it after a change:
+  #   kubectl rollout restart deployment/logbox --namespace logbox
+  # These commands assume that the release and its namespace are named logbox.
+  secretName: ""
+
+s3:
+  # Keep the bucket private, with versioning off. With versioning, S3 keeps a
+  # copy of each deleted upload until a lifecycle rule expires it.
+  bucket: ""
+  # An S3-compatible server may accept any region, but the setting is required.
+  region: ""
+  # Optional. URL of an S3-compatible server; empty means AWS.
+  endpoint: ""
+  # Optional. Put the bucket name in the URL path instead of the host name. Many
+  # S3-compatible servers need this.
+  pathStyle: false
+  # Optional. Name of an existing Kubernetes secret with the keys
+  # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Leave it empty if logbox gets
+  # its access from an IAM role (see serviceAccount below). To create it from two
+  # files with the same names as the keys, and without a newline at the end:
+  #   kubectl create secret generic logbox-s3 --namespace logbox \
+  #     --from-file=AWS_ACCESS_KEY_ID --from-file=AWS_SECRET_ACCESS_KEY
+  secretName: ""
+
+# ---------------------------------------------------------------------------
+# Settings that depend on the cluster.
+# ---------------------------------------------------------------------------
+
+ingress:
+  # Empty means the cluster's default class.
+  className: ""
+  # Name of an existing TLS secret for the host name. Leave it empty if TLS ends
+  # in front of the Ingress controller.
+  tlsSecretName: ""
+  # An upload can take up to an hour and be as large as limits.maxFileMiB. Most
+  # Ingress controllers need settings for that.
+  #
+  # Traefik doesn't limit the size and passes the body on as it arrives, unless
+  # somebody adds its buffering middleware. But it cuts off every request that
+  # takes more than 60 seconds to arrive. An annotation can't change that
+  # timeout, because Traefik has one for each entry point (a port that accepts
+  # requests). A new value applies to all services behind the entry point. Set it
+  # in the values of the Traefik chart, as in this example for HTTPS. If you use
+  # HTTP, set it for the entry point "web" too.
+  #   ports:
+  #     websecure:
+  #       transport:
+  #         respondingTimeouts:
+  #           readTimeout: 65m
+  # On K3s and Rancher Desktop, put these values into the spec.valuesContent of
+  # a HelmChartConfig named traefik in the namespace kube-system.
+  #
+  # ingress-nginx refuses bodies over 1 MiB, and stores each body before it
+  # passes it on. These annotations change both:
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "0"
+  #   nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+  # Its timeouts of 60 seconds can stay, because they limit the pauses in a
+  # transfer and not the whole transfer. The ingress-nginx project ended its
+  # maintenance in March 2026.
+  annotations: {}
+
+# Networks of the proxies in front of logbox, usually the Pods of the Ingress
+# controller, such as [10.42.0.0/16]. Logbox reads the client address from the
+# X-Forwarded-For header only if the request comes from one of them. Without
+# this setting, every request seems to come from the proxy, so all users share
+# one limit for uploads per hour, and one for failed logins. The proxy must see
+# the real client addresses too, so check whether the load balancer in front of
+# it keeps them.
+trustedProxies: []
+
+serviceAccount:
+  # For S3 access through an EKS IAM role for service accounts:
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/logbox
+  # EKS Pod Identity doesn't need an annotation. Its association refers to the
+  # service account, which has the name of the Helm release.
+  annotations: {}
+
+# ---------------------------------------------------------------------------
+# Limits and retention. Write a time with the unit h, m or s, such as 48h for
+# two days. There is no unit for days.
+# ---------------------------------------------------------------------------
+
+limits:
+  maxFileMiB: 500
+  # Logbox refuses an upload if the total size of all uploads would exceed this.
+  maxTotalGiB: 100
+  # Each client address has its own limit.
+  uploadsPerHour: 20
+
+retention:
+  # Only log what logbox would delete. We recommend this for the first
+  # deployment.
+  dryRun: false
+  # While an issue has this label, logbox deletes all uploads mentioned in it.
+  # Create the label in each repo.
+  deleteLabel: delete-logs
+  # Time to keep an upload after all issues that mention it are closed. Logs may
+  # also be added to an issue that was closed long ago, so logbox always waits
+  # until the upload itself is older than keepUnreferenced. The default is 90
+  # days.
+  keepClosed: 2160h
+  # Time to keep an upload that isn't mentioned in any issue. The default is 7
+  # days.
+  keepUnreferenced: 168h
+  # Time between two cleanup passes. When an upload is due for deletion, logbox
+  # waits for the next pass to confirm it, unless an issue has the deleteLabel.
+  cleanupInterval: 15m
+
+# ---------------------------------------------------------------------------
+# Container.
+# ---------------------------------------------------------------------------
+
+image: ghcr.io/rancher-sandbox/logbox:0.1.0
+
+resources:
+  requests:
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+
+# The Go runtime frees memory more eagerly near this limit. Keep it at about 80%
+# of the memory limit above. The unit is MiB or GiB, not Mi or Gi.
+goMemLimit: 800MiB
+
+# ---------------------------------------------------------------------------
+# S3 server for tests on a laptop. NOT FOR PRODUCTION. It is a single Pod without
+# backups or TLS, and uninstalling the chart deletes its volume with all uploads.
+# ---------------------------------------------------------------------------
+
+testStorage:
+  # Run versitygw in the cluster and store the uploads there. Leave the settings
+  # under s3 empty, because this replaces them.
+  enabled: false
+  # versitygw stores metadata in extended attributes, so the filesystem of the
+  # volume must support those in the "user" namespace. ext4, XFS and Btrfs do.
+  # NFS does only from version 4.2 on.
+  size: 10Gi

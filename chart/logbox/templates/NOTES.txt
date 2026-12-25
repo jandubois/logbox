@@ -1,0 +1,26 @@
+Logbox will be available at {{ .Values.publicURL }}
+
+Check its log after the start:
+
+  kubectl logs --namespace {{ .Release.Namespace }} deployment/{{ .Release.Name }}
+
+- "found the GitHub team" means that logbox can check who is a member. Logbox
+  doesn't check the client secret at the start, so download an upload to test
+  the login. If logbox can't read the team, it logs an error, and downloads
+  fail.
+- "can't find the delete label" means that logbox ignores requests for deletion
+  in that repo until you create the label or give the GitHub App access to the
+  repo. If the label exists, logbox doesn't log anything about it.
+- A warning about versioning means that S3 may keep copies of deleted uploads. An
+  error means that logbox couldn't check the bucket.
+{{- if .Values.retention.dryRun }}
+
+WARNING: retention.dryRun is on, so logbox only logs what it would delete. It keeps
+all uploads, even those in issues with the label "{{ .Values.retention.deleteLabel }}".
+{{- end }}
+{{- if .Values.testStorage.enabled }}
+
+WARNING: testStorage.enabled is on. This storage isn't for production, and
+uninstalling the chart deletes all uploads. Logbox may log errors about the
+bucket and the uploads while the storage is still starting. You can ignore those.
+{{- end }}

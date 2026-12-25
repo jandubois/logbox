@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: SUSE LLC
+# SPDX-FileCopyrightText: The Rancher Desktop Authors
+
+apiVersion: v2
+name: logbox
+description: Private log uploads for GitHub issues
+type: application
+version: 0.1.0
+home: https://github.com/rancher-sandbox/logbox
