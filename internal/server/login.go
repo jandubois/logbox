@@ -189,6 +189,12 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.cfg.PublicURL+"/"+pending.UUID, http.StatusFound)
 }
 
+// clientID tells the command-line client which GitHub App to use for the login.
+func (s *Server) clientID(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"client_id": s.github.ClientID()})
+}
+
 // validUUID accepts only the form that upload returns.
 func validUUID(id string) bool {
 	parsed, err := uuid.Parse(id)

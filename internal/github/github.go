@@ -113,6 +113,9 @@ func ParsePrivateKey(data []byte) (*rsa.PrivateKey, error) {
 	return rsaKey, nil
 }
 
+// ClientID returns the client ID of the GitHub App. It isn't secret.
+func (c *Client) ClientID() string { return c.cfg.ClientID }
+
 // AuthorizeURL returns the address of the login page. After the login, GitHub
 // redirects the browser to redirectURI with a code and the state.
 func (c *Client) AuthorizeURL(redirectURI, state, verifier string) string {

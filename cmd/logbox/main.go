@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: SUSE LLC
 // SPDX-FileCopyrightText: The Rancher Desktop Authors
 
-// Command logbox stores log files that users upload for GitHub issues.
+// Command logbox stores log files that users upload for GitHub issues, and
+// downloads them.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -28,14 +30,92 @@ import (
 	"github.com/rancher-sandbox/logbox/internal/store"
 )
 
+const mainHelp = `Use logbox to download log files that users have uploaded for GitHub issues.
+Look in the issue for a link such as https://logs.example.com/<uuid>.
+
+Usage:
+  logbox get <link>           download an upload
+  logbox login <server URL>   log in with GitHub, once for each server
+  logbox serve [flags]        run the server
+
+Run logbox <command> --help for details and examples.
+`
+
+const serveHelp = `Use logbox serve to run the server that accepts uploads and lets the members of a
+GitHub team download them.
+
+Usage:
+  logbox serve [flags]
+
+It stores uploads in an S3 bucket, and deletes them based on the GitHub issues
+that mention them. With -dry-run it only logs what it would delete. It doesn't
+change anything on GitHub. The credentials for S3 come from the environment or
+the AWS configuration files.
+
+Example:
+  logbox serve -public-url https://logs.example.com -bucket logs \
+    -github-team acme/log-readers -github-repos acme/app,acme/docs \
+    -github-client-id Iv1.8a61f9b3a7aba766 \
+    -github-private-key-file key.pem -github-client-secret-file secret \
+    -cookie-key-file cookie-key
+`
+
 func main() {
-	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "usage: logbox serve [flags]")
-		os.Exit(2)
+	command := ""
+	if len(os.Args) > 1 {
+		command = os.Args[1]
 	}
-	if err := serve(os.Args[2:]); err != nil {
+	var err error
+	switch command {
+	case "serve":
+		err = serve(os.Args[2:])
+	case "login":
+		err = login(os.Args[2:])
+	case "get":
+		err = get(os.Args[2:])
+	case "help", "-h", "-help", "--help":
+		fmt.Print(mainHelp)
+	case "":
+		err = usageError("missing command; use get, login or serve, or see logbox --help")
+	default:
+		err = usageError(fmt.Sprintf("unknown command %q; use get, login or serve, or see logbox --help", command))
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "logbox:", err)
+		if _, ok := errors.AsType[usageError](err); ok {
+			os.Exit(2)
+		}
 		os.Exit(1)
+	}
+}
+
+// usageError is a mistake on the command line.
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
+// parseFlags returns the arguments that aren't flags. Flags may also come after
+// them. If args ask for help, parseFlags prints the help and exits.
+func parseFlags(flags *flag.FlagSet, help string, args []string) ([]string, error) {
+	flags.SetOutput(io.Discard) // main prints the error
+	var rest []string
+	for {
+		err := flags.Parse(args)
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(help)
+			fmt.Print("\nFlags:\n  -h, --help\n    \tprint this help\n")
+			flags.SetOutput(os.Stdout)
+			flags.PrintDefaults()
+			os.Exit(0)
+		}
+		if err != nil {
+			return nil, usageError(fmt.Sprintf("%v; see %s --help", err, flags.Name()))
+		}
+		if flags.NArg() == 0 {
+			return rest, nil
+		}
+		rest = append(rest, flags.Arg(0))
+		args = flags.Args()[1:]
 	}
 }
 
@@ -51,7 +131,7 @@ func serve(args []string) error {
 	var githubCfg github.Config
 	var cleanupCfg retention.Config
 	var trustedProxies []netip.Prefix
-	flags := flag.NewFlagSet("logbox serve", flag.ExitOnError)
+	flags := flag.NewFlagSet("logbox serve", flag.ContinueOnError)
 	listen := flags.String("listen", ":8080", "`address` to listen on")
 	publicURL := flags.String("public-url", "", "base `URL` for links to uploads (required)")
 	flags.StringVar(&storeCfg.Bucket, "bucket", "", "S3 bucket `name` (required)")
@@ -82,10 +162,12 @@ func serve(args []string) error {
 	flags.DurationVar(&cleanupCfg.UnreferencedLimit, "keep-unreferenced", 7*24*time.Hour, "`time` to keep an upload that isn't mentioned in any issue")
 	flags.DurationVar(&cleanupCfg.Interval, "cleanup-interval", 15*time.Minute, "`time` between cleanup passes")
 	flags.BoolVar(&cleanupCfg.DryRun, "dry-run", false, "log what the cleanup would delete, but don't delete it")
-	_ = flags.Parse(args) // exits on error
-
-	if flags.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	rest, err := parseFlags(flags, serveHelp, args)
+	if err != nil {
+		return err
+	}
+	if len(rest) > 0 {
+		return usageError(fmt.Sprintf("unexpected argument %q; see logbox serve --help", rest[0]))
 	}
 	if storeCfg.Bucket == "" {
 		return errors.New("-bucket is required")

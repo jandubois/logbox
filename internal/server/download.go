@@ -6,6 +6,8 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -81,6 +83,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+
 		strings.ReplaceAll(url.QueryEscape(info.Filename), "+", "%20"))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if digest, err := hex.DecodeString(info.SHA256); err == nil {
+		w.Header().Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(digest)+":")
+	}
 	if r.Method == http.MethodHead {
 		return
 	}

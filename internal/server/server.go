@@ -107,6 +107,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	mux.HandleFunc("PUT /{filename...}", s.upload)
 	mux.HandleFunc("GET /{uuid}", s.download)
 	mux.HandleFunc("GET "+callbackPath, s.callback)
+	mux.HandleFunc("GET /auth/client-id", s.clientID)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})

@@ -231,6 +231,7 @@ func TestBrowserDownload(t *testing.T) {
 				"Content-Type":           "application/octet-stream",
 				"Content-Disposition":    "attachment; filename*=UTF-8''secret-name",
 				"X-Content-Type-Options": "nosniff",
+				"Repr-Digest":            "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:",
 				"Cache-Control":          "no-store",
 			} {
 				if got := resp.Header.Get(name); got != want {

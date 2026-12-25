@@ -42,12 +42,23 @@ const (
 	membershipJSON   = `{"url":"https://api.github.com/teams/1/memberships/{login}","role":"maintainer","state":"{state}"}`
 	checkJSON        = `{"id":1,"url":"https://api.github.com/authorizations/1","scopes":["public_repo","user"],"token":"{token}","app":{"url":"https://example.com","name":"my github app","client_id":"{client}"},"expires_at":"2011-09-08T17:26:27Z","user":{"login":"{login}","id":1,"type":"User","site_admin":false}}`
 	userJSON         = `{"login":"{login}","id":1,"type":"User","site_admin":false,"name":"monalisa octocat"}`
-	accessTokenJSON  = `{"access_token":"{token}","expires_in":28800,"refresh_token":"ghr_test","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`
+	accessTokenJSON  = `{"access_token":"{token}","expires_in":28800,"refresh_token":"{refresh}","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`
 	issueJSON        = `{"id":1,"url":"https://api.github.com/repos/{repo}/issues/{number}","html_url":"https://github.com/{repo}/issues/{number}","number":{number},"state":"{state}","title":"Found a bug","user":{"login":"octocat","id":1,"type":"User","site_admin":false},"labels":[{labels}],"locked":true,"active_lock_reason":"too heated","comments":0,"pull_request":{"url":"https://api.github.com/repos/{repo}/pulls/{number}"},"closed_at":{closed},"created_at":"2011-04-22T13:33:48Z","updated_at":"{updated}","author_association":"COLLABORATOR","body":{body}}`
 	labelJSON        = `{"id":208045946,"url":"https://api.github.com/repos/{repo}/labels/{label}","name":"{label}","description":"Something isn't working","color":"f29513","default":true}`
 	commentJSON      = `{"id":1,"url":"https://api.github.com/repos/{repo}/issues/comments/1","html_url":"https://github.com/{repo}/issues/{number}#issuecomment-1","user":{"login":"octocat","id":1,"type":"User","site_admin":false},"created_at":"2011-04-14T16:00:49Z","updated_at":"{updated}","issue_url":"https://api.github.com/repos/{repo}/issues/{number}","author_association":"COLLABORATOR","body":{body}}`
+	deviceJSON       = `{"device_code":"{code}","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}`
 	badCodeJSON      = `{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired.","error_uri":"/apps/managing-oauth-apps/troubleshooting-oauth-app-access-token-request-errors/#bad-verification-code"}`
 )
+
+// The documentation has only the names of these errors, and says that slow_down
+// comes with the new interval. The form is that of badCodeJSON.
+const (
+	loginErrorJSON = `{"error":"{error}","error_description":"See the documentation.","error_uri":"https://docs.github.com"}`
+	slowDownJSON   = `{"error":"slow_down","error_description":"Too many requests.","error_uri":"https://docs.github.com","interval":{interval}}`
+)
+
+// userTokenTime is how long a user token from a login is valid.
+const userTokenTime = 8 * time.Hour
 
 // Issue is an issue in the stand-in. It is open if ClosedAt is zero.
 type Issue struct {
@@ -84,9 +95,14 @@ type Server struct {
 	mu       sync.Mutex
 	now      func() time.Time
 	user     string
-	members  map[string]string // membership state by login
-	tokens   map[string]string // login by user token
-	foreign  map[string]string // the same for tokens of other apps
+	members  map[string]string    // membership state by login
+	tokens   map[string]string    // login by user token
+	foreign  map[string]string    // the same for tokens of other apps
+	expiries map[string]time.Time // of user tokens that expire
+	refresh  map[string]string    // user token by refresh token
+	device   *device              // the last login with the device flow
+	answers  []string             // see SetDeviceAnswers
+	userNow  func() time.Time
 	codes    map[string]url.Values
 	issued   []string // every token, and the codes that were exchanged for one
 	current  string   // installation token
@@ -95,6 +111,13 @@ type Server struct {
 	repos    []Repo
 	pageSize int
 	replace  func(w http.ResponseWriter, r *http.Request) bool
+}
+
+// device is a login with the device flow.
+type device struct {
+	code     string
+	interval time.Duration
+	lastPoll time.Time
 }
 
 // Start runs the server until the test ends.
@@ -111,6 +134,9 @@ func Start(t *testing.T) *Server {
 		members:  map[string]string{},
 		tokens:   map[string]string{},
 		foreign:  map[string]string{},
+		expiries: map[string]time.Time{},
+		refresh:  map[string]string{},
+		userNow:  time.Now,
 		codes:    map[string]url.Values{},
 		requests: map[string]int{},
 		pageSize: 100,
@@ -130,6 +156,7 @@ func Start(t *testing.T) *Server {
 	mux.HandleFunc("GET /user", s.api(s.getUser))
 	mux.HandleFunc("GET /login/oauth/authorize", s.count(s.authorize))
 	mux.HandleFunc("POST /login/oauth/access_token", s.count(s.accessToken))
+	mux.HandleFunc("POST /login/device/code", s.count(s.deviceCode))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL.Path)
 		notFound(w)
@@ -149,6 +176,30 @@ func (s *Server) SetClock(now func() time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.now = now
+}
+
+// SetUserClock replaces the clock for the device flow and for the expiry of user
+// tokens.
+func (s *Server) SetUserClock(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.userNow = now
+}
+
+// SetDeviceAnswers sets the errors that a login with the device flow gets, one
+// for each poll. After them, the user from SetUser is logged in.
+func (s *Server) SetDeviceAnswers(errors ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.answers = errors
+}
+
+// RevokeUserTokens invalidates all user tokens and refresh tokens.
+func (s *Server) RevokeUserTokens() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.tokens)
+	clear(s.refresh)
 }
 
 // SetUser says who is logged in to GitHub in the browser. If
@@ -478,7 +529,8 @@ func (s *Server) checkToken(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		s.t.Error(err)
 	}
-	if login := s.tokens[body.AccessToken]; login != "" {
+	expiry, expires := s.expiries[body.AccessToken]
+	if login := s.tokens[body.AccessToken]; login != "" && (!expires || s.userNow().Before(expiry)) {
 		respond(w, http.StatusOK, checkJSON, "token", body.AccessToken, "client", ClientID, "login", login)
 		return
 	}
@@ -520,6 +572,14 @@ func (s *Server) accessToken(w http.ResponseWriter, r *http.Request) {
 	if got := r.Header.Get("Accept"); got != "application/json" {
 		s.t.Errorf("got Accept %q", got)
 	}
+	switch r.PostFormValue("grant_type") {
+	case "urn:ietf:params:oauth:grant-type:device_code":
+		s.pollDevice(w, r)
+		return
+	case "refresh_token":
+		s.refreshToken(w, r)
+		return
+	}
 	if r.PostFormValue("client_id") != ClientID || r.PostFormValue("client_secret") != ClientSecret {
 		s.t.Error("wrong client credentials in the code exchange")
 	}
@@ -538,9 +598,76 @@ func (s *Server) accessToken(w http.ResponseWriter, r *http.Request) {
 	if got, want := r.PostFormValue("redirect_uri"), request.Get("redirect_uri"); got != want {
 		s.t.Errorf("got redirect_uri %q, want %q", got, want)
 	}
-	token := s.issue("ghu_")
-	s.tokens[token] = s.user
-	respond(w, http.StatusOK, accessTokenJSON, "token", token)
+	s.newUserToken(w, s.user)
+}
+
+// newUserToken sends a new pair of tokens.
+func (s *Server) newUserToken(w http.ResponseWriter, login string) {
+	token, refresh := s.issue("ghu_"), s.issue("ghr_")
+	s.tokens[token] = login
+	s.expiries[token] = s.userNow().Add(userTokenTime)
+	s.refresh[refresh] = token
+	respond(w, http.StatusOK, accessTokenJSON, "token", token, "refresh", refresh)
+}
+
+func (s *Server) deviceCode(w http.ResponseWriter, r *http.Request) {
+	s.checkPublicForm(r, "client_id")
+	s.device = &device{code: s.issue(""), interval: 5 * time.Second, lastPoll: s.userNow()}
+	respond(w, http.StatusOK, deviceJSON, "code", s.device.code)
+}
+
+// pollDevice answers a client that waits for the user to enter the code.
+func (s *Server) pollDevice(w http.ResponseWriter, r *http.Request) {
+	s.checkPublicForm(r, "client_id", "device_code", "grant_type")
+	if s.device == nil || r.PostFormValue("device_code") != s.device.code {
+		s.t.Error("poll with an unknown device code")
+		respond(w, http.StatusOK, loginErrorJSON, "error", "incorrect_device_code")
+		return
+	}
+	now := s.userNow()
+	if since := now.Sub(s.device.lastPoll); since < s.device.interval {
+		s.t.Errorf("poll after %v, but the interval is %v", since, s.device.interval)
+	}
+	s.device.lastPoll = now
+	if len(s.answers) == 0 {
+		s.device = nil // GitHub accepts a device code only once
+		s.newUserToken(w, s.user)
+		return
+	}
+	answer := s.answers[0]
+	s.answers = s.answers[1:]
+	if answer == "slow_down" {
+		s.device.interval += 5 * time.Second
+		respond(w, http.StatusOK, slowDownJSON, "interval", strconv.Itoa(int(s.device.interval.Seconds())))
+		return
+	}
+	respond(w, http.StatusOK, loginErrorJSON, "error", answer)
+}
+
+// refreshToken replaces a pair of tokens with a new one.
+func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request) {
+	s.checkPublicForm(r, "client_id", "grant_type", "refresh_token")
+	refresh := r.PostFormValue("refresh_token")
+	token := s.refresh[refresh]
+	if token == "" {
+		respond(w, http.StatusOK, loginErrorJSON, "error", "bad_refresh_token")
+		return
+	}
+	login := s.tokens[token]
+	delete(s.refresh, refresh)
+	delete(s.tokens, token)
+	s.newUserToken(w, login)
+}
+
+// checkPublicForm checks a request from a client that doesn't have the client
+// secret. The form must have exactly the given fields, which have to be sorted.
+func (s *Server) checkPublicForm(r *http.Request, fields ...string) {
+	id := r.PostFormValue("client_id") // also parses the form
+	got := slices.Sorted(maps.Keys(r.PostForm))
+	if id != ClientID || !slices.Equal(got, fields) || r.URL.RawQuery != "" || r.Header.Get("Accept") != "application/json" {
+		s.t.Errorf("%s: got client ID %q, form fields %q, query %q and Accept %q, want %q, %q, no query and application/json",
+			r.URL.Path, id, got, r.URL.RawQuery, r.Header.Get("Accept"), ClientID, fields)
+	}
 }
 
 func bearer(r *http.Request) string {
