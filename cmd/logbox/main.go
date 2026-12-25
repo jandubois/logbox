@@ -16,10 +16,14 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/rancher-sandbox/logbox/internal/github"
+	"github.com/rancher-sandbox/logbox/internal/retention"
 	"github.com/rancher-sandbox/logbox/internal/server"
 	"github.com/rancher-sandbox/logbox/internal/store"
 )
@@ -39,9 +43,13 @@ func main() {
 // the hash.
 const minCookieKey = 32
 
+// versioningTimeout is for an S3 server that stops answering.
+const versioningTimeout = 30 * time.Second
+
 func serve(args []string) error {
 	var storeCfg store.Config
 	var githubCfg github.Config
+	var cleanupCfg retention.Config
 	var trustedProxies []netip.Prefix
 	flags := flag.NewFlagSet("logbox serve", flag.ExitOnError)
 	listen := flags.String("listen", ":8080", "`address` to listen on")
@@ -68,6 +76,12 @@ func serve(args []string) error {
 	privateKeyFile := flags.String("github-private-key-file", "", "`file` with the GitHub App's private key (required)")
 	clientSecretFile := flags.String("github-client-secret-file", "", "`file` with the GitHub App's client secret (required)")
 	cookieKeyFile := flags.String("cookie-key-file", "", "`file` with at least 32 random bytes for signing cookies (required)")
+	repos := flags.String("github-repos", "", "comma-separated `owner/repo` list whose issues decide when to delete uploads (required)")
+	flags.StringVar(&cleanupCfg.DeleteLabel, "delete-label", "delete-logs", "`name` of the issue label that requests the deletion of all uploads mentioned in the issue")
+	flags.DurationVar(&cleanupCfg.ClosedLimit, "keep-closed", 90*24*time.Hour, "`time` to keep an upload after all issues that mention it are closed, but at least as long as -keep-unreferenced")
+	flags.DurationVar(&cleanupCfg.UnreferencedLimit, "keep-unreferenced", 7*24*time.Hour, "`time` to keep an upload that isn't mentioned in any issue")
+	flags.DurationVar(&cleanupCfg.Interval, "cleanup-interval", 15*time.Minute, "`time` between cleanup passes")
+	flags.BoolVar(&cleanupCfg.DryRun, "dry-run", false, "log what the cleanup would delete, but don't delete it")
 	_ = flags.Parse(args) // exits on error
 
 	if flags.NArg() > 0 {
@@ -88,6 +102,15 @@ func serve(args []string) error {
 		return errors.New("-github-team must have the form org/team-slug")
 	}
 	githubCfg.Org, githubCfg.Team = org, slug
+	if cleanupCfg.Repos, err = parseRepos(*repos); err != nil {
+		return err
+	}
+	if cleanupCfg.DeleteLabel == "" {
+		return errors.New("-delete-label must not be empty")
+	}
+	if cleanupCfg.ClosedLimit <= 0 || cleanupCfg.UnreferencedLimit <= 0 || cleanupCfg.Interval <= 0 {
+		return errors.New("-keep-closed, -keep-unreferenced and -cleanup-interval must be greater than zero")
+	}
 	for _, name := range []string{"github-client-id", "github-private-key-file", "github-client-secret-file", "cookie-key-file"} {
 		if flags.Lookup(name).Value.String() == "" {
 			return fmt.Errorf("-%s is required", name)
@@ -119,6 +142,12 @@ func serve(args []string) error {
 	gh := github.New(githubCfg)
 	// Uploads have to work even if GitHub is down, so don't wait for it.
 	go checkTeam(ctx, gh, *team, log)
+	go checkLabels(ctx, gh, cleanupCfg.Repos, cleanupCfg.DeleteLabel, log)
+	go checkVersioning(ctx, st, log)
+	var cleanup sync.WaitGroup
+	cleanup.Go(func() { retention.New(cleanupCfg, st, gh, log).Run(ctx) })
+	defer cleanup.Wait()
+	defer stop() // ends the cleanup if the server fails
 	return server.New(server.Config{
 		PublicURL:      strings.TrimRight(public.String(), "/"),
 		CookieKey:      cookieKey,
@@ -138,6 +167,44 @@ func checkTeam(ctx context.Context, gh *github.Client, team string, log *slog.Lo
 		return
 	}
 	log.Info("found the GitHub team", "team", team)
+}
+
+// checkLabels logs an error for each repo without the delete label. Otherwise
+// nobody would notice that a typo makes logbox ignore all requests for deletion.
+func checkLabels(ctx context.Context, gh *github.Client, repos []string, label string, log *slog.Logger) {
+	for _, repo := range repos {
+		log := log.With("repo", repo, "label", label)
+		if ok, err := gh.HasLabel(ctx, repo, label); err != nil {
+			log.Error("can't check whether the repo has the delete label", "error", err)
+		} else if !ok {
+			log.Error("can't find the delete label, so logbox ignores requests for deletion in this repo until the label exists and the GitHub App can read the repo")
+		}
+	}
+}
+
+// checkVersioning logs a warning if S3 may keep copies of deleted uploads.
+func checkVersioning(ctx context.Context, st *store.Store, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(ctx, versioningTimeout)
+	defer cancel()
+	if keeps, err := st.KeepsOldVersions(ctx); err != nil {
+		log.Error("can't check whether the bucket has versioning", "error", err)
+	} else if keeps {
+		log.Warn("the bucket has or had versioning, so S3 may keep copies of deleted uploads unless a lifecycle rule expires old versions")
+	}
+}
+
+var repoPattern = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
+func parseRepos(value string) ([]string, error) {
+	var repos []string
+	for repo := range strings.SplitSeq(value, ",") {
+		repo = strings.TrimSpace(repo)
+		if !repoPattern.MatchString(repo) || strings.HasSuffix(repo, "/.") || strings.HasSuffix(repo, "/..") {
+			return nil, errors.New("-github-repos must be a comma-separated list of repos in the form owner/repo")
+		}
+		repos = append(repos, repo)
+	}
+	return repos, nil
 }
 
 // readSecrets adds the app's secrets to cfg and returns the cookie key. Its

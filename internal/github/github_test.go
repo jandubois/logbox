@@ -104,6 +104,37 @@ func TestUnexpectedResponses(t *testing.T) {
 	}
 }
 
+// Data that is missing from an issue must not look like a reason to delete.
+func TestIncompleteIssue(t *testing.T) {
+	gh := githubtest.Start(t)
+	c := newClient(gh)
+	for name, body := range map[string]string{
+		"closed without a time": `{"number":1,"state":"closed","closed_at":null}`,
+		"without a state":       `{"number":1}`,
+		"null":                  `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh.Replace(func(w http.ResponseWriter, r *http.Request) bool {
+				if !strings.HasPrefix(r.URL.Path, "/repos/") {
+					return false
+				}
+				if strings.HasSuffix(r.URL.Path, "/issues") {
+					body = "[" + body + "]"
+				}
+				_, _ = w.Write([]byte(body))
+				return true
+			})
+			_, issueErr := c.Issue(t.Context(), "acme/one", 1)
+			listErr := c.ListIssues(t.Context(), "acme/one", time.Now(), func(issue Issue) { t.Errorf("got issue %+v", issue) })
+			for call, err := range map[string]error{"Issue": issueErr, "ListIssues": listErr} {
+				if err == nil || !strings.Contains(err.Error(), "incomplete") {
+					t.Errorf("%s: got error %v, want one with \"incomplete\"", call, err)
+				}
+			}
+		})
+	}
+}
+
 func TestParsePrivateKey(t *testing.T) {
 	key := githubtest.Start(t).Key
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)

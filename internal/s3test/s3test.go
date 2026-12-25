@@ -9,15 +9,21 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 const (
@@ -72,7 +78,7 @@ func Start(t *testing.T) *Server {
 	// The shell stops versitygw when the shell's stdin closes. That happens
 	// even if the test process dies before it can run its cleanup.
 	cmd := exec.Command("/bin/sh", "-c", `"$0" "$@" & read -r _; kill $!; wait`,
-		binary, "--quiet", "--port", address, "posix", t.TempDir())
+		binary, "--quiet", "--port", address, "posix", "--versioning-dir", t.TempDir(), t.TempDir())
 	cmd.Env = []string{"ROOT_ACCESS_KEY=" + accessKey, "ROOT_SECRET_KEY=" + secretKey, "VGW_REGION=" + region}
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
@@ -128,6 +134,63 @@ func (s *Server) Get(t *testing.T, key string) []byte {
 		t.Fatal(err)
 	}
 	return content
+}
+
+// Put stores an object.
+func (s *Server) Put(t *testing.T, key, content string) {
+	t.Helper()
+	_, err := s.client.PutObject(t.Context(), &s3.PutObjectInput{Bucket: aws.String(Bucket), Key: &key, Body: strings.NewReader(content)})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// StartMultipart starts a multipart upload and doesn't finish it.
+func (s *Server) StartMultipart(t *testing.T, key string) {
+	t.Helper()
+	_, err := s.client.CreateMultipartUpload(t.Context(), &s3.CreateMultipartUploadInput{Bucket: aws.String(Bucket), Key: &key})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// SetVersioning changes the bucket's versioning to Enabled or Suspended.
+func (s *Server) SetVersioning(t *testing.T, status types.BucketVersioningStatus) {
+	t.Helper()
+	_, err := s.client.PutBucketVersioning(t.Context(), &s3.PutBucketVersioningInput{
+		Bucket:                  aws.String(Bucket),
+		VersioningConfiguration: &types.VersioningConfiguration{Status: status},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Proxy returns the URL of a proxy in front of the server. It answers with status
+// 403 if refuse returns true for the request, and edits the responses if edit
+// isn't nil.
+func (s *Server) Proxy(t *testing.T, refuse func(*http.Request) bool, edit func(*http.Response) error) string {
+	t.Helper()
+	target, err := url.Parse(s.Endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host // the request's signature covers the Host header
+		},
+		ModifyResponse: edit,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse(r) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }
 
 // Delete removes an object.

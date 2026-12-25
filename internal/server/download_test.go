@@ -34,6 +34,7 @@ import (
 	"github.com/rancher-sandbox/logbox/internal/github"
 	"github.com/rancher-sandbox/logbox/internal/githubtest"
 	"github.com/rancher-sandbox/logbox/internal/s3test"
+	"github.com/rancher-sandbox/logbox/internal/store"
 )
 
 const (
@@ -429,6 +430,32 @@ func TestTeamCheck(t *testing.T) {
 			f.logs.check(t, test.logs)
 		})
 	}
+}
+
+func TestDeletedUpload(t *testing.T) {
+	f := newFixture(t)
+	id := f.upload(t, "secret-name", []byte("hello"))
+	st, err := store.New(t.Context(), store.Config{Bucket: s3test.Bucket, Endpoint: f.s3.Endpoint, PathStyle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletion := store.Deletion{DeletedAt: time.Date(2026, 12, 24, 23, 0, 0, 0, time.UTC), Reason: "of a test"}
+	if err := st.Delete(t.Context(), id, deletion); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := f.get(t, "/"+id, f.bearerHeader("octocat"))
+	checkStatus(t, resp, http.StatusGone)
+	if want := "This upload was deleted on December 24, 2026, because of a test.\n"; body != want {
+		t.Errorf("got body %q, want %q", body, want)
+	}
+
+	// An outsider gets the same answer as for an unknown upload.
+	resp, body = f.get(t, "/"+id, f.bearerHeader("outsider"))
+	checkStatus(t, resp, http.StatusForbidden)
+	if _, unknown := f.get(t, "/"+unknownID, f.bearerHeader("outsider")); body != unknown {
+		t.Errorf("got body %q for a deleted upload and %q for an unknown one", body, unknown)
+	}
+	f.logs.check(t, "WARN download refused", "WARN download refused", "WARN download refused")
 }
 
 func TestRemovedMember(t *testing.T) {

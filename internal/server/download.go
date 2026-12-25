@@ -52,6 +52,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	defer body.stop()
 	info, data, err := s.store.Get(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
+		var deletion store.Deletion
+		if deletion, err = s.store.Deletion(ctx, id); err == nil {
+			log.Warn("download refused", "reason", "deleted upload")
+			http.Error(w, "This upload was deleted on "+deletion.DeletedAt.UTC().Format("January 2, 2006")+", because "+deletion.Reason+".", http.StatusGone)
+			return
+		}
+	}
+	if errors.Is(err, store.ErrNotFound) {
 		log.Warn("download refused", "reason", "unknown upload")
 		http.Error(w, "unknown upload, check that the link is complete", http.StatusNotFound)
 		return

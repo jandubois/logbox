@@ -38,7 +38,8 @@ const (
 	cleanupTimeout = 30 * time.Second
 )
 
-// ErrNotFound means that there is no complete upload with the given id.
+// ErrNotFound means that there is no complete upload with the given id, or no
+// deletion record when the caller asked for that.
 var ErrNotFound = errors.New("upload not found")
 
 // Config says where the bucket is. Region and credentials come from the SDK's
@@ -198,6 +199,12 @@ func (s *Store) open(ctx context.Context, key string) (io.ReadCloser, error) {
 // unfinished multipart uploads.
 func (s *Store) Size(ctx context.Context) (int64, error) {
 	var total int64
+	err := s.eachObject(ctx, func(object types.Object) { total += aws.ToInt64(object.Size) })
+	return total, err
+}
+
+// eachObject calls visit for each object that belongs to an upload.
+func (s *Store) eachObject(ctx context.Context, visit func(types.Object)) error {
 	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
 		Bucket: &s.bucket,
 		Prefix: aws.String(prefix),
@@ -205,13 +212,13 @@ func (s *Store) Size(ctx context.Context) (int64, error) {
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return 0, fmt.Errorf("list uploads: %w", err)
+			return fmt.Errorf("list uploads: %w", err)
 		}
 		for _, object := range page.Contents {
-			total += aws.ToInt64(object.Size)
+			visit(object)
 		}
 	}
-	return total, nil
+	return nil
 }
 
 func dataKey(id string) string { return prefix + id + "/data" }

@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: SUSE LLC
 // SPDX-FileCopyrightText: The Rancher Desktop Authors
 
-// Package github talks to GitHub as a GitHub App. It logs users in and checks
-// their team membership.
+// Package github talks to GitHub as a GitHub App. It logs users in, checks their
+// team membership, and reads issues.
 package github
 
 import (
@@ -32,6 +32,11 @@ const (
 	// requestTimeout limits each request, including the response body.
 	requestTimeout = 10 * time.Second
 	maxResponse    = 1 << 20
+	// listTimeout and maxListResponse apply to pages of issues or comments
+	// instead. A page can have 100 bodies of 65,536 characters, and JSON can
+	// escape a character such as < to six bytes.
+	listTimeout     = time.Minute
+	maxListResponse = 64 << 20
 	// tokenMargin is how long before its expiry an installation token is
 	// replaced.
 	tokenMargin = 5 * time.Minute
@@ -60,9 +65,10 @@ type Config struct {
 
 // Client sends requests to GitHub.
 type Client struct {
-	cfg  Config
-	http *http.Client
-	now  func() time.Time
+	cfg   Config
+	http  *http.Client
+	lists *http.Client // for pages of issues or comments
+	now   func() time.Time
 
 	mu          sync.Mutex // also held while requesting a new token
 	token       string     // installation token
@@ -77,14 +83,13 @@ func New(cfg Config) *Client {
 	if cfg.LoginURL == "" {
 		cfg.LoginURL = "https://github.com"
 	}
+	// Following a redirect could send a secret to another host.
+	noRedirects := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
-		cfg: cfg,
-		http: &http.Client{
-			Timeout: requestTimeout,
-			// Following a redirect could send a secret to another host.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-		now: time.Now,
+		cfg:   cfg,
+		http:  &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirects},
+		lists: &http.Client{Timeout: listTimeout, CheckRedirect: noRedirects},
+		now:   time.Now,
 	}
 }
 
@@ -216,11 +221,19 @@ func (c *Client) teamPath() string {
 
 // installationAPI reads from the REST API with an installation token.
 func (c *Client) installationAPI(ctx context.Context, path string, result any) error {
+	return c.withInstallationToken(ctx, func(auth func(*http.Request)) error {
+		return c.api(ctx, http.MethodGet, path, auth, nil, http.StatusOK, result)
+	})
+}
+
+// withInstallationToken calls send with an installation token, and forgets the
+// token if GitHub rejects it.
+func (c *Client) withInstallationToken(ctx context.Context, send func(auth func(*http.Request)) error) error {
 	token, err := c.installationToken(ctx)
 	if err != nil {
 		return err
 	}
-	err = c.api(ctx, http.MethodGet, path, bearer(token), nil, http.StatusOK, result)
+	err = send(bearer(token))
 	if hasStatus(err, http.StatusUnauthorized) {
 		c.forgetToken(token)
 	}
@@ -310,9 +323,17 @@ func bearer(token string) func(*http.Request) {
 
 // api sends a request to the REST API.
 func (c *Client) api(ctx context.Context, method, path string, auth func(*http.Request), body []byte, want int, result any) error {
-	req, err := http.NewRequestWithContext(ctx, method, c.cfg.APIURL+path, bytes.NewReader(body))
+	req, err := apiRequest(ctx, method, c.cfg.APIURL+path, auth, body)
 	if err != nil {
 		return err
+	}
+	return c.do(req, want, result)
+}
+
+func apiRequest(ctx context.Context, method, url string, auth func(*http.Request), body []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
 	}
 	auth(req)
 	if body != nil {
@@ -320,29 +341,36 @@ func (c *Client) api(ctx context.Context, method, path string, auth func(*http.R
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
-	return c.do(req, want, result)
+	return req, nil
 }
 
 // do sends a request and decodes the response, which must have the status want.
 // Its errors contain the URL, so the URL must not contain a secret.
 func (c *Client) do(req *http.Request, want int, result any) error {
+	_, err := send(c.http, req, want, maxResponse, func(body *json.Decoder) error { return body.Decode(result) })
+	return err
+}
+
+// send is like do, but it calls decode with at most limit bytes of the response
+// body, and also returns the headers.
+func send(client *http.Client, req *http.Request, want int, limit int64, decode func(*json.Decoder) error) (http.Header, error) {
 	req.Header.Set("User-Agent", "logbox")
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body := json.NewDecoder(io.LimitReader(resp.Body, maxResponse))
+	body := json.NewDecoder(io.LimitReader(resp.Body, limit))
 	if resp.StatusCode != want {
 		err := &statusError{request: req.Method + " " + req.URL.Path, status: resp.StatusCode}
 		// The message is only a hint, and the body may not be JSON.
 		_ = body.Decode(err)
-		return err
+		return nil, err
 	}
-	if err := body.Decode(result); err != nil {
-		return fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, err)
+	if err := decode(body); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 // statusError is an unexpected response from GitHub.
