@@ -102,8 +102,10 @@ jobs:
     - name: Upload a file
       timeout-minutes: 5
       run: |
-        # Helm doesn't wait for Traefik, so it may not be ready yet.
-        curl --fail --silent --show-error --output /dev/null \
+        # Helm doesn't wait for Traefik, so it may not be ready yet. A connection
+        # opened too early can keep hanging after Traefik is ready, so curl has
+        # to give up on it and open a new one.
+        curl --fail --silent --show-error --output /dev/null --max-time 5 \
           --retry 60 --retry-delay 2 --retry-all-errors http://localhost/
         # The network policy may not let logbox connect to the storage yet.
         link=$(curl --fail --silent --show-error --upload-file LICENSE \
