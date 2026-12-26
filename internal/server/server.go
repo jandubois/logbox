@@ -34,6 +34,9 @@ const (
 	// maxUploads limits the simultaneous uploads, because each one needs memory
 	// for several parts.
 	maxUploads = 32
+	// maxClientUploads is the part of maxUploads for one client address.
+	// Otherwise one person with slow uploads could keep everyone else out.
+	maxClientUploads = 4
 	// sizeTimeout limits the bucket listing, because other uploads wait for it.
 	sizeTimeout = 30 * time.Second
 	// shutdownGrace leaves 10 seconds for cleanup, because Kubernetes kills a
@@ -77,8 +80,10 @@ type Server struct {
 	cookiePrefix string // not empty if cookies need HTTPS
 	now          func() time.Time
 	grace        time.Duration
+	sizeTimeout  time.Duration
 	transfers    sync.WaitGroup // uploads and downloads
 	slots        chan struct{}  // holds one element per upload in progress
+	clientSlots  clientSlots
 
 	mu       sync.Mutex
 	reserved int64 // bytes set aside for uploads in progress
@@ -101,7 +106,9 @@ func New(cfg Config, st *store.Store, gh *github.Client, log *slog.Logger) *Serv
 		cookiePrefix: cookiePrefix,
 		now:          time.Now,
 		grace:        shutdownGrace,
+		sizeTimeout:  sizeTimeout,
 		slots:        make(chan struct{}, maxUploads),
+		clientSlots:  clientSlots{used: map[netip.Prefix]int{}},
 	}
 }
 
@@ -146,7 +153,10 @@ func newHTTPServer(handler http.Handler, log *slog.Logger) *http.Server {
 		// ReadTimeout covers the whole request, and also idle connections.
 		// uploadBody extends it while data arrives.
 		ReadTimeout: stallTimeout,
-		ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelError),
+		// A client can send a large header and then wait, and the header stays in
+		// memory for that time. The default limit is 1 MiB.
+		MaxHeaderBytes: 32 << 10,
+		ErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelError),
 	}
 }
 
@@ -163,7 +173,8 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		s.refuseTooLarge(w)
 		return
 	}
-	// This comes before the rate limiter, which would count a refused upload.
+	// These checks come before the rate limiter, which would count a refused
+	// upload.
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
@@ -172,7 +183,13 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many uploads in progress, try again later", http.StatusServiceUnavailable)
 		return
 	}
-	if wait := s.limiter.allow(clientAddr(r, s.cfg.TrustedProxies)); wait > 0 {
+	client := clientAddr(r, s.cfg.TrustedProxies)
+	if !s.clientSlots.take(client) {
+		refuseTooMany(w, time.Minute, "too many uploads in progress from your address, try again later")
+		return
+	}
+	defer s.clientSlots.free(client)
+	if wait := s.limiter.allow(client); wait > 0 {
 		refuseTooMany(w, wait, "too many uploads from your address, try again later")
 		return
 	}
@@ -192,7 +209,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "storage is full", http.StatusInsufficientStorage)
 		return
 	}
-	defer s.release(size)
+	// The client gets its answer when this function returns, so don't wait here
+	// for the listings of other uploads.
+	defer func() { go s.release(size) }()
 
 	id := uuid.NewV4().String()
 	info, err := s.store.Put(r.Context(), id, filename, newUploadBody(w, r, s.cfg.MaxFileSize))
@@ -226,13 +245,15 @@ func (s *Server) refuseTooLarge(w http.ResponseWriter) {
 
 // reserve sets size bytes aside if the total size limit allows it.
 func (s *Server) reserve(ctx context.Context, size int64) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, sizeTimeout)
-	defer cancel()
 	// Hold the lock during the listing. Otherwise an upload could finish after
 	// the listing has missed it and then release its reservation, so neither
 	// stored nor s.reserved would include its size.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Start the timeout only now, so that it doesn't include the wait for the
+	// listings of other uploads.
+	ctx, cancel := context.WithTimeout(ctx, s.sizeTimeout)
+	defer cancel()
 	stored, err := s.store.Size(ctx)
 	if err != nil {
 		return false, err
@@ -244,6 +265,8 @@ func (s *Server) reserve(ctx context.Context, size int64) (bool, error) {
 	return true, nil
 }
 
+// release gives back what reserve has set aside. It waits for a listing in
+// progress, because that may have missed the upload.
 func (s *Server) release(size int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

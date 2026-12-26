@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,6 +30,8 @@ import (
 )
 
 const mib = 1 << 20
+
+var loopback = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 
 // logBuffer collects JSON log lines.
 type logBuffer struct {
@@ -272,44 +275,138 @@ func waitFor(t *testing.T, what string, done func() bool) {
 	}
 }
 
+// heldUpload is an upload that waits for its only byte.
+type heldUpload struct {
+	conn   net.Conn
+	reader *bufio.Reader
+}
+
+// holdUpload starts an upload, and returns once the server has started to read the
+// body.
+func holdUpload(t *testing.T, s *testServer, forwardedFor string) *heldUpload {
+	t.Helper()
+	conn, err := net.Dial("tcp", s.address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This also keeps the connection reachable. Otherwise the garbage collector
+	// could close it, which would end the upload.
+	t.Cleanup(func() { _ = conn.Close() })
+	_, _ = io.WriteString(conn, "PUT /file HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: "+forwardedFor+"\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n")
+	u := &heldUpload{conn, bufio.NewReader(conn)}
+	u.expect(t, "100")
+	return u
+}
+
+func (u *heldUpload) expect(t *testing.T, want string) {
+	t.Helper()
+	if line, err := u.reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "HTTP/1.1 "+want) {
+		t.Fatalf("got %q, %v, want status %s", line, err, want)
+	}
+}
+
+func (u *heldUpload) finish(t *testing.T) {
+	t.Helper()
+	_, _ = io.WriteString(u.conn, "x")
+	_, _ = u.reader.ReadString('\n') // the empty line after the first status
+	u.expect(t, "201")
+}
+
 func TestSimultaneousUploads(t *testing.T) {
 	s3 := s3test.Start(t)
-	// The rate limit allows one more upload than can run at the same time, so
-	// the last upload succeeds only if the refused one didn't count.
-	s := start(t, s3.Endpoint, Config{UploadsPerHour: maxUploads + 1})
-	var conn net.Conn
-	var reader *bufio.Reader
-	expect := func(want string) {
-		t.Helper()
-		if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "HTTP/1.1 "+want) {
-			t.Fatalf("got %q, %v, want status %s", line, err, want)
-		}
+	for name, test := range map[string]struct {
+		limit   int
+		perHour int
+		client  func(i int) string // address of upload i
+		status  int
+		body    string
+	}{
+		"all clients": {maxUploads, 2, func(i int) string { return "192.0.2." + strconv.Itoa(i) }, http.StatusServiceUnavailable,
+			"too many uploads in progress, try again later\n"},
+		"one client": {maxClientUploads, maxClientUploads + 1, func(int) string { return "192.0.2.0" }, http.StatusTooManyRequests,
+			"too many uploads in progress from your address, try again later\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// perHour doesn't leave room for the refused upload, so the last one
+			// succeeds only if the refused one didn't count.
+			s := start(t, s3.Endpoint, Config{UploadsPerHour: test.perHour, TrustedProxies: loopback})
+			var last *heldUpload
+			for i := range test.limit {
+				last = holdUpload(t, s, test.client(i))
+			}
+			next := test.client(0)
+			resp, body := s.put(t, "/refused", 1, strings.NewReader("x"), next)
+			checkStatus(t, resp, test.status)
+			if got := resp.Header.Get("Retry-After"); got != "60" || body != test.body {
+				t.Errorf("got Retry-After %q and body %q", got, body)
+			}
+			if test.limit < maxUploads {
+				resp, _ = s.put(t, "/other-client", 1, strings.NewReader("x"), "192.0.2.1")
+				checkStatus(t, resp, http.StatusCreated)
+			}
+			last.finish(t)
+			resp, _ = s.put(t, "/slot-is-free", 1, strings.NewReader("x"), next)
+			checkStatus(t, resp, http.StatusCreated)
+		})
 	}
-	for range maxUploads {
-		var err error
-		if conn, err = net.Dial("tcp", s.address); err != nil {
-			t.Fatal(err)
-		}
-		// The argument keeps each connection reachable. Otherwise the garbage
-		// collector could close it, which would end the upload.
-		defer func(conn net.Conn) { _ = conn.Close() }(conn)
-		_, _ = io.WriteString(conn, "PUT /file HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nExpect: 100-continue\r\n\r\n")
-		reader = bufio.NewReader(conn)
-		// The server sends this when it starts to read the body.
-		expect("100")
-	}
+}
 
-	resp, _ := s.put(t, "/refused", 1, strings.NewReader("x"), "")
-	checkStatus(t, resp, http.StatusServiceUnavailable)
-	if got := resp.Header.Get("Retry-After"); got != "60" {
-		t.Errorf("got Retry-After %q", got)
+// The timeout for an upload's listing doesn't include the wait for the listings of
+// other uploads.
+func TestReserveAfterWaiting(t *testing.T) {
+	s3 := s3test.Start(t)
+	st, err := store.New(t.Context(), store.Config{Bucket: s3test.Bucket, Endpoint: s3.Endpoint, PathStyle: true})
+	if err != nil {
+		t.Fatal(err)
 	}
+	s := New(Config{MaxTotalSize: 1}, st, nil, nil)
+	s.sizeTimeout = time.Second
+	s.mu.Lock()
+	time.AfterFunc(s.sizeTimeout+100*time.Millisecond, s.mu.Unlock)
+	if ok, err := s.reserve(t.Context(), 1); err != nil || !ok {
+		t.Errorf("reserve() = %v, %v", ok, err)
+	}
+}
 
-	_, _ = io.WriteString(conn, "x")
-	_, _ = reader.ReadString('\n') // the empty line after the first status
-	expect("201")
-	resp, _ = s.put(t, "/slot-is-free", 1, strings.NewReader("x"), "")
-	checkStatus(t, resp, http.StatusCreated)
+func TestAnswerDoesNotWaitForListing(t *testing.T) {
+	s3 := s3test.Start(t)
+	var listings atomic.Int32
+	resume := make(chan struct{})
+	endpoint := s3.Proxy(t, func(r *http.Request) bool {
+		if r.URL.Query().Has("list-type") && listings.Add(1) == 2 {
+			<-resume
+		}
+		return false
+	}, nil)
+	s := start(t, endpoint, Config{})
+	first := holdUpload(t, s, "")
+	second := make(chan struct{})
+	go func() {
+		defer close(second)
+		resp, _ := s.put(t, "/second", 1, strings.NewReader("x"), "")
+		checkStatus(t, resp, http.StatusCreated)
+	}()
+	waitFor(t, "the second listing", func() bool { return listings.Load() == 2 })
+	_ = first.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer func() { <-second }()
+	defer close(resume)
+	first.finish(t)
+}
+
+func TestHeaderSizeLimit(t *testing.T) {
+	s3test.SetEnv(t)
+	s := start(t, "http://127.0.0.1:1", Config{})
+	req, err := http.NewRequest(http.MethodGet, "http://"+s.address+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Large", strings.Repeat("x", 40<<10))
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	checkStatus(t, resp, http.StatusRequestHeaderFieldsTooLarge)
 }
 
 func TestDisconnect(t *testing.T) {
@@ -341,15 +438,15 @@ func TestShutdownCleansUp(t *testing.T) {
 func TestTotalSizeLimit(t *testing.T) {
 	s3 := s3test.Start(t)
 	const accepted, refused = 3, 3
-	s := start(t, s3.Endpoint, Config{MaxFileSize: 4 * mib, MaxTotalSize: accepted * (mib + store.MaxInfoSize)})
+	s := start(t, s3.Endpoint, Config{MaxFileSize: 4 * mib, MaxTotalSize: accepted * (mib + store.MaxInfoSize), TrustedProxies: loopback})
 
 	// The bodies stay blocked until the server has refused the uploads that
 	// don't fit, so all of them are in progress at the same time.
 	gate := make(gateReader)
 	statuses := make(chan int)
-	for range accepted + refused {
+	for i := range accepted + refused {
 		go func() {
-			resp, _ := s.put(t, "/file", mib, io.MultiReader(gate, bytes.NewReader(make([]byte, mib))), "")
+			resp, _ := s.put(t, "/file", mib, io.MultiReader(gate, bytes.NewReader(make([]byte, mib))), "192.0.2."+strconv.Itoa(i))
 			statuses <- resp.StatusCode
 		}()
 	}
@@ -394,7 +491,7 @@ func TestRateLimit(t *testing.T) {
 		second  int
 	}{
 		"untrusted peer": {nil, http.StatusTooManyRequests},
-		"trusted peer":   {[]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, http.StatusCreated},
+		"trusted peer":   {loopback, http.StatusCreated},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := start(t, s3.Endpoint, Config{UploadsPerHour: 1, TrustedProxies: test.trusted})

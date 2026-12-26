@@ -21,7 +21,6 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/http/httputil"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -81,7 +80,7 @@ func newFixtureWith(t *testing.T, s3 *s3test.Server, endpoint, publicURL string)
 	f.testServer = startWithGitHub(t, endpoint, Config{
 		PublicURL:        publicURL,
 		CookieKey:        []byte(key),
-		TrustedProxies:   []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+		TrustedProxies:   loopback,
 		TeamName:         "R&D",
 		KeepClosed:       90 * 24 * time.Hour,
 		KeepUnreferenced: 7 * 24 * time.Hour,

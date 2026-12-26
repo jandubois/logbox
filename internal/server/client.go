@@ -45,6 +45,31 @@ func clientAddr(r *http.Request, trusted []netip.Prefix) netip.Prefix {
 	return network
 }
 
+// clientSlots limits the simultaneous uploads of each client.
+type clientSlots struct {
+	mu   sync.Mutex
+	used map[netip.Prefix]int // only clients with an upload in progress
+}
+
+// take returns false if the client already has maxClientUploads slots.
+func (c *clientSlots) take(client netip.Prefix) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.used[client] >= maxClientUploads {
+		return false
+	}
+	c.used[client]++
+	return true
+}
+
+func (c *clientSlots) free(client netip.Prefix) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.used[client]--; c.used[client] == 0 {
+		delete(c.used, client)
+	}
+}
+
 // rateLimiter allows each client a number of uploads or failed logins per hour.
 // The hour starts with the client's first one.
 type rateLimiter struct {
