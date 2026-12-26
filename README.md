@@ -150,7 +150,7 @@ To change a setting later, edit your file and run the Helm command again with
 
 ## Development
 
-You need Go, golangci-lint and Helm. The tests use
+You need Go and Helm. The tests use
 [versitygw](https://github.com/versity/versitygw) as their S3 server, so install
 it once:
 

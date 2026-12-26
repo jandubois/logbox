@@ -1,4 +1,5 @@
 VERSITYGW_VERSION := v1.12.0
+GOLANGCI_LINT_VERSION := v2.16.0
 IMAGE ?= logbox:dev
 
 .PHONY: test lint lint-chart image versitygw
@@ -9,7 +10,8 @@ test:
 
 lint:
 	go vet ./...
-	golangci-lint run
+	GOOS=windows go vet ./...
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
 
 lint-chart:
 	helm lint --strict --values chart/logbox/values-rancher-desktop.yaml chart/logbox
