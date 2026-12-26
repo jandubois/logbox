@@ -11,6 +11,9 @@ Check its log after the start:
 - "can't find the delete label" means that logbox ignores requests for deletion
   in that repo until you create the label or give the GitHub App access to the
   repo. If the label exists, logbox doesn't log anything about it.
+- "upload stays despite the delete label" means that another issue without the
+  label mentions the upload. To have it deleted, add the label to that issue too,
+  or remove the link from it.
 - A warning about versioning means that S3 may keep copies of deleted uploads. An
   error means that logbox couldn't check the bucket.
 {{- if not .Values.trustedProxies }}

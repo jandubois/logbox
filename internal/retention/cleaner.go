@@ -50,8 +50,8 @@ type Cleaner struct {
 	now    func() time.Time
 
 	// due has the uploads that were due for deletion in the previous pass, with
-	// the reason for each. It leaves out uploads that don't need a second pass,
-	// and it is empty after a failed pass.
+	// the reason for each. It leaves out interrupted deletions, and it is empty
+	// after a failed pass.
 	due map[string]string
 }
 
@@ -138,8 +138,13 @@ func (c *Cleaner) apply(ctx context.Context, uploads []store.Upload, mentions ma
 				reason = reasonInterrupted
 			}
 		case reason == "":
+			if i := slices.IndexFunc(mentions[upload.ID], c.cfg.labelled); i >= 0 {
+				// Otherwise the team would believe that the upload is gone.
+				c.log.Warn("upload stays despite the delete label, because an issue without the label mentions it",
+					"uuid", upload.ID, "labelled_issue", mentions[upload.ID][i].String(), "other_issue", issue.String())
+			}
 			continue
-		case reason != reasonLabel:
+		default:
 			// Items can move between pages during a scan, so this pass may have
 			// missed a mention. The next one has to come to the same result.
 			c.due[upload.ID] = reason

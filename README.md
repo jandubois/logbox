@@ -42,7 +42,7 @@ applies the first rule that matches:
 
 | The file is mentioned in | Logbox deletes it |
 |---|---|
-| an issue with the label `delete-logs` | within 15 minutes |
+| only issues with the label `delete-logs` | within about 30 minutes |
 | an open issue | not yet |
 | closed issues only | 90 days after the last of them was closed, but at the earliest 7 days after the upload |
 | no issue | 7 days after the upload |
@@ -51,6 +51,12 @@ These are the default times. The server's operator can change them.
 
 - Pull requests count as issues. A mention counts in the description and in the
   comments, but not in a code review.
+- If only some of the issues that mention the file have the label, logbox ignores
+  the issues with the label and applies the other rules to the rest. For example,
+  the file stays while an issue without the label is open, no matter who put the
+  link there. To have the file deleted, add the label to that issue too, or
+  remove the link from it. The log of the server has a warning that names one
+  issue with the label and one without it.
 - The label also applies to files that somebody adds to the issue later. To send
   logs again, open a new issue.
 - After the deletion, the link tells team members when and why logbox deleted the

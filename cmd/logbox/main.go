@@ -162,7 +162,7 @@ func serve(args []string) error {
 	clientSecretFile := flags.String("github-client-secret-file", "", "`file` with the GitHub App's client secret (required)")
 	cookieKeyFile := flags.String("cookie-key-file", "", "`file` with at least 32 random bytes for signing cookies (required)")
 	repos := flags.String("github-repos", "", "comma-separated `owner/repo` list whose issues decide when to delete uploads (required)")
-	flags.StringVar(&cleanupCfg.DeleteLabel, "delete-label", "delete-logs", "`name` of the issue label that requests the deletion of all uploads mentioned in the issue")
+	flags.StringVar(&cleanupCfg.DeleteLabel, "delete-label", "delete-logs", "`name` of the issue label that requests the deletion of all uploads mentioned in the issue, except those that an issue without the label also mentions")
 	flags.DurationVar(&cleanupCfg.ClosedLimit, "keep-closed", 90*24*time.Hour, "`time` to keep an upload after all issues that mention it are closed, but at least as long as -keep-unreferenced")
 	flags.DurationVar(&cleanupCfg.UnreferencedLimit, "keep-unreferenced", 7*24*time.Hour, "`time` to keep an upload that isn't mentioned in any issue")
 	flags.DurationVar(&cleanupCfg.Interval, "cleanup-interval", 15*time.Minute, "`time` between cleanup passes")

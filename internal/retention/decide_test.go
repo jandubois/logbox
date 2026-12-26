@@ -25,20 +25,23 @@ func TestDecide(t *testing.T) {
 		age      time.Duration
 		mentions []github.Issue
 		reason   string
-		issue    string
+		issue    string // that requests the deletion or prevents it
 	}{
-		"label on an open issue":             {0, []github.Issue{open(1, "bug", "delete-logs")}, reasonLabel, "acme/one#1"},
-		"label with other capitals":          {0, []github.Issue{open(1, "Delete-Logs")}, reasonLabel, "acme/one#1"},
-		"similar label":                      {day, []github.Issue{open(1, "delete-logs-later")}, "", ""},
-		"labelled closed issue next to open": {0, []github.Issue{open(1), closed(2, 0, "delete-logs")}, reasonLabel, "acme/one#2"},
-		"open":                               {1000 * day, []github.Issue{open(1)}, "", ""},
-		"closed next to open":                {1000 * day, []github.Issue{closed(1, 900*day), open(2)}, "", ""},
-		"closed, at the limit":               {1000 * day, []github.Issue{closed(1, 90*day)}, "", ""},
-		"closed, over the limit":             {1000 * day, []github.Issue{closed(1, 90*day+time.Second)}, reasonClosed, "acme/one#1"},
-		"only one over the limit":            {1000 * day, []github.Issue{closed(1, 91*day), closed(2, 89*day)}, "", ""},
-		"latest closed decides":              {1000 * day, []github.Issue{closed(1, 99*day), closed(2, 91*day), closed(3, 95*day)}, reasonClosed, "acme/one#2"},
+		"label on an open issue":           {0, []github.Issue{open(1, "bug", "delete-logs")}, reasonLabel, "acme/one#1"},
+		"label with other capitals":        {0, []github.Issue{open(1, "Delete-Logs")}, reasonLabel, "acme/one#1"},
+		"similar label":                    {day, []github.Issue{open(1, "delete-logs-later")}, "", "acme/one#1"},
+		"label on all issues":              {0, []github.Issue{open(1, "delete-logs"), closed(2, 0, "delete-logs")}, reasonLabel, "acme/one#1"},
+		"labelled next to open":            {1000 * day, []github.Issue{closed(1, 900*day, "delete-logs"), open(2)}, "", "acme/one#2"},
+		"labelled next to recently closed": {1000 * day, []github.Issue{open(1, "delete-logs"), closed(2, 89*day)}, "", "acme/one#2"},
+		"labelled next to closed":          {1000 * day, []github.Issue{open(1, "delete-logs"), closed(2, 91*day)}, reasonClosed, "acme/one#2"},
+		"open":                             {1000 * day, []github.Issue{open(1)}, "", "acme/one#1"},
+		"closed next to open":              {1000 * day, []github.Issue{closed(1, 900*day), open(2)}, "", "acme/one#2"},
+		"closed, at the limit":             {1000 * day, []github.Issue{closed(1, 90*day)}, "", "acme/one#1"},
+		"closed, over the limit":           {1000 * day, []github.Issue{closed(1, 90*day+time.Second)}, reasonClosed, "acme/one#1"},
+		"only one over the limit":          {1000 * day, []github.Issue{closed(1, 91*day), closed(2, 89*day)}, "", "acme/one#2"},
+		"latest closed decides":            {1000 * day, []github.Issue{closed(1, 99*day), closed(2, 91*day), closed(3, 95*day)}, reasonClosed, "acme/one#2"},
 		// Someone may add logs to an issue that was closed long ago.
-		"new upload, closed issue": {7 * day, []github.Issue{closed(1, 900*day)}, "", ""},
+		"new upload, closed issue": {7 * day, []github.Issue{closed(1, 900*day)}, "", "acme/one#1"},
 		"no issue, at the limit":   {7 * day, nil, "", ""},
 		"no issue, over the limit": {7*day + time.Second, nil, reasonUnreferenced, ""},
 	} {

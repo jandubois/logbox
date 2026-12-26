@@ -193,13 +193,14 @@ func TestCopiedBucket(t *testing.T) {
 	f.check(t, "summary uploads=1")
 }
 
-func TestLabelDeletesAtOnce(t *testing.T) {
+func TestLabel(t *testing.T) {
 	f := newFixture(t)
 	f.upload(t, 1, 2, 3)
 	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{
-		{Number: 1, Body: id(1) + id(3)},
+		{Number: 1, Body: id(3)},
 		{Number: 2, Body: id(1), Comments: []string{id(2)}, Labels: []string{"bug", "Delete-Logs"}, ClosedAt: time.Now()},
 	}}, githubtest.Repo{Name: "acme/two"})
+	f.check(t, "summary uploads=3 waiting=2")
 	before := time.Now()
 	f.check(t,
 		"deleted 1: "+reasonLabel+" (acme/one#2)",
@@ -211,6 +212,24 @@ func TestLabelDeletesAtOnce(t *testing.T) {
 		t.Errorf("got record %+v, %v", record, err)
 	}
 	f.check(t, "summary uploads=1")
+}
+
+// A stranger copies the link from someone else's issue into a comment on an issue
+// that has the label.
+func TestLabelOnOnlyOneIssue(t *testing.T) {
+	f := newFixture(t)
+	f.upload(t, 1)
+	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{
+		{Number: 1, Body: id(1)},
+		{Number: 2, Comments: []string{id(1)}, Labels: []string{"delete-logs"}},
+	}}, githubtest.Repo{Name: "acme/two"})
+	for range 2 {
+		f.check(t, "WARN upload stays despite the delete label, because an issue without the label mentions it", "summary uploads=1")
+		if want := `"uuid":"` + id(1) + `","labelled_issue":"acme/one#2","other_issue":"acme/one#1"`; !strings.Contains(f.logs.String(), want) {
+			t.Errorf("want a warning with %s, got:\n%s", want, &f.logs)
+		}
+	}
+	f.checkUploads(t, 1)
 }
 
 func TestTwoPasses(t *testing.T) {
@@ -304,6 +323,7 @@ func TestNothingIsDeletedAfterAnError(t *testing.T) {
 
 	f.gh.RevokeInstallationToken()
 	f.check(t, githubFailed, "summary uploads=1")
+	f.check(t, "summary uploads=1 waiting=1")
 	f.check(t, "deleted 1: "+reasonLabel+" (acme/one#1)", "summary uploads=1 deleted=1")
 }
 
@@ -319,6 +339,7 @@ func TestLargePage(t *testing.T) {
 	issues[99].Body += id(1)
 	issues[99].Labels = []string{"delete-logs"}
 	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: issues}, githubtest.Repo{Name: "acme/two"})
+	f.check(t, "summary uploads=1 waiting=1")
 	f.check(t, "deleted 1: "+reasonLabel+" (acme/one#100)", "summary uploads=1 deleted=1")
 }
 
@@ -342,6 +363,7 @@ func TestInterruptedDeletion(t *testing.T) {
 			r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/deleted/"+id(2)+".json") ||
 			r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, id(3)+"/info.json")
 	}
+	f.check(t, "summary uploads=3 waiting=3")
 	failed := " " + reasonLabel + " (acme/one#1)"
 	f.check(t, "failed 1:"+failed, "failed 2:"+failed, "failed 3:"+failed, "summary uploads=3 failed=3")
 	if got, want := f.s3.List(t), []string{
@@ -372,6 +394,7 @@ func TestOneFailingDeletion(t *testing.T) {
 		return r.Method == http.MethodDelete && strings.Contains(r.URL.Path, id(2))
 	}
 	reason := reasonLabel + " (acme/one#1)"
+	f.check(t, "summary uploads=3 waiting=3")
 	f.check(t, "deleted 1: "+reason, "failed 2: "+reason, "deleted 3: "+reason, "summary uploads=3 deleted=2 failed=1")
 	f.checkUploads(t, 2)
 	f.refuse = nil
@@ -412,9 +435,8 @@ func TestDryRun(t *testing.T) {
 	before := f.s3.List(t)
 	f.skew = 8 * day
 	incomplete := []string{"would delete 4: " + reasonIncomplete, "would delete 3: " + reasonIncomplete}
-	label := "would delete 1: " + reasonLabel + " (acme/one#1)"
-	f.check(t, append(incomplete, label, "summary uploads=2 deleted=1 incomplete=2 waiting=1")...)
-	f.check(t, append(incomplete, label, "would delete 2: "+reasonUnreferenced, "summary uploads=2 deleted=2 incomplete=2")...)
+	f.check(t, append(incomplete, "summary uploads=2 incomplete=2 waiting=2")...)
+	f.check(t, append(incomplete, "would delete 1: "+reasonLabel+" (acme/one#1)", "would delete 2: "+reasonUnreferenced, "summary uploads=2 deleted=2 incomplete=2")...)
 	if after := f.s3.List(t); !slices.Equal(after, before) {
 		t.Errorf("got objects %q, want %q", after, before)
 	}
@@ -450,6 +472,8 @@ func TestShutdownFinishesOneDeletion(t *testing.T) {
 	f := newFixture(t)
 	f.upload(t, 1, 2)
 	f.labelled(1, 2)
+	f.check(t, "summary uploads=2 waiting=2")
+	f.logs.Reset()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	f.refuse = func(r *http.Request) bool {

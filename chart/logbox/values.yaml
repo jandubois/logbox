@@ -143,8 +143,10 @@ retention:
   # Only log what logbox would delete. We recommend this for the first
   # deployment.
   dryRun: false
-  # While an issue has this label, logbox deletes all uploads mentioned in it.
-  # Create the label in each repo.
+  # This label on an issue requests the deletion of all uploads mentioned in it.
+  # Logbox deletes an upload if all issues that mention it have the label.
+  # Otherwise the issues without the label decide, and logbox logs a warning as
+  # long as the upload stays. Create the label in each repo.
   deleteLabel: delete-logs
   # Time to keep an upload after all issues that mention it are closed. Logs may
   # also be added to an issue that was closed long ago, so logbox always waits
@@ -155,7 +157,8 @@ retention:
   # days.
   keepUnreferenced: 168h
   # Time between two cleanup passes. When an upload is due for deletion, logbox
-  # waits for the next pass to confirm it, unless an issue has the deleteLabel.
+  # waits for the next pass to confirm it. So it can take two of these intervals
+  # until the deleteLabel has an effect.
   cleanupInterval: 15m
 
 # ---------------------------------------------------------------------------
