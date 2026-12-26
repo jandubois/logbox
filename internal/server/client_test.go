@@ -46,28 +46,20 @@ func TestRateLimiter(t *testing.T) {
 		a, b, c := netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("192.0.2.2/32"), netip.MustParsePrefix("192.0.2.3/32")
 		l := newRateLimiter(2)
 		l.maxClients = 2
-		check := func(step string, client netip.Prefix, want time.Duration) {
+		check := func(step string, client netip.Prefix, want time.Duration) *window {
 			t.Helper()
-			if got := l.allow(client); got != want {
+			w, got := l.allow(client)
+			if got != want {
 				t.Errorf("%s: got a wait of %v, want %v", step, got, want)
 			}
+			return w
 		}
-		checkWait := func(step string, client netip.Prefix, want time.Duration) {
-			t.Helper()
-			if got := l.wait(client); got != want {
-				t.Errorf("%s: wait() = %v, want %v", step, got, want)
-			}
-		}
-		checkWait("unknown client", a, 0)
 		check("first upload", a, 0)
-		checkWait("below the limit", a, 0)
 		time.Sleep(20 * time.Minute)
 		check("second upload", a, 0)
 		check("third upload", a, 40*time.Minute)
-		checkWait("above the limit", a, 40*time.Minute)
 		check("another client", b, 0)
 		time.Sleep(40 * time.Minute)
-		checkWait("after an hour", a, 0)
 		check("after an hour", a, 0)
 		check("within b's hour", b, 0)
 		check("above b's limit", b, 20*time.Minute)
@@ -75,6 +67,14 @@ func TestRateLimiter(t *testing.T) {
 		if len(l.clients) != 2 || len(l.order) != 2 {
 			t.Errorf("got %d clients in the map and %d in the list, want 2", len(l.clients), len(l.order))
 		}
-		check("forgotten client", b, 0)
+		old := check("forgotten client", b, 0)
+		l.giveBack(check("second upload of b", b, 0))
+		check("after giving one back", b, 0)
+		check("above b's limit again", b, time.Hour)
+		time.Sleep(time.Hour)
+		check("b's new hour", b, 0)
+		l.giveBack(old)
+		check("second upload in the new hour", b, 0)
+		check("above the limit in the new hour", b, time.Hour)
 	})
 }

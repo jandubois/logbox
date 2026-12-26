@@ -47,7 +47,9 @@ func newMembers(gh *github.Client, now func() time.Time) *members {
 // contains asks GitHub whether the user is a member, unless GitHub has just said
 // no.
 func (m *members) contains(ctx context.Context, login string) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, memberTimeout)
+	// Get the result even if the client disconnects. Otherwise a non-member could
+	// avoid being remembered.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), memberTimeout)
 	defer cancel()
 
 	m.mu.Lock()

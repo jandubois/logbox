@@ -30,7 +30,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown upload, check that the link is complete", http.StatusNotFound)
 		return
 	}
-	login, ok := s.authenticate(w, r, id)
+	login, attempt, ok := s.authenticate(w, r, id)
 	if !ok {
 		return
 	}
@@ -39,6 +39,11 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	// This comes before the lookup, so that non-members can't learn which
 	// uploads exist.
 	member, err := s.members.contains(r.Context(), login)
+	// The token of a non-member counts as a failed login, because every use of it
+	// causes a request to GitHub.
+	if attempt != nil && (member || err != nil) {
+		s.failedLogins.giveBack(attempt)
+	}
 	if err != nil {
 		logFailure(log, r, err)
 		http.Error(w, "can't check your team membership with GitHub, try again later", http.StatusBadGateway)

@@ -45,7 +45,7 @@ const (
 
 	maxFilename = 255
 	// maxFailedLogins is per hour and client address. GitHub limits how many
-	// requests we can send, and anonymous clients must not use them all up.
+	// requests we can send, and people outside the team must not use them all up.
 	maxFailedLogins = 30
 )
 
@@ -189,7 +189,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.clientSlots.free(client)
-	if wait := s.limiter.allow(client); wait > 0 {
+	if _, wait := s.limiter.allow(client); wait > 0 {
 		refuseTooMany(w, wait, "too many uploads from your address, try again later")
 		return
 	}

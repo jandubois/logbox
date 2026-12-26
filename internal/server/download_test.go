@@ -533,10 +533,7 @@ func TestBadBearerToken(t *testing.T) {
 }
 
 func TestFailedLoginLimit(t *testing.T) {
-	// These requests fail before the server contacts S3.
-	s3test.SetEnv(t)
-	f := newFixtureWith(t, nil, "http://127.0.0.1:1", publicURL)
-	f.logs.reset()
+	f := newFixture(t)
 	resp, _ := f.get(t, "/"+unknownID)
 	location, err := resp.Location()
 	if err != nil {
@@ -547,7 +544,8 @@ func TestFailedLoginLimit(t *testing.T) {
 
 	const attacker, other = "X-Forwarded-For: 192.0.2.1", "X-Forwarded-For: 192.0.2.2"
 	badToken := "Authorization: Bearer nonsense"
-	goodToken := f.bearerHeader("outsider") // gets a 403 from the team check
+	outsider := f.bearerHeader("outsider")
+	member := f.bearerHeader("octocat")
 	badCode := func(client string) *http.Response {
 		resp, _ := f.get(t, callback, loginCookie, client)
 		return resp
@@ -557,14 +555,16 @@ func TestFailedLoginLimit(t *testing.T) {
 		return resp
 	}
 
-	for range maxFailedLogins / 2 {
-		checkStatus(t, withToken(goodToken, attacker), http.StatusForbidden)
+	for range maxFailedLogins / 3 {
+		// These two don't count.
+		checkStatus(t, withToken(member, attacker), http.StatusNotFound)
 		checkStatus(t, withToken("Authorization: Basic x", attacker), http.StatusUnauthorized)
+		checkStatus(t, withToken(outsider, attacker), http.StatusForbidden)
 		checkStatus(t, withToken(badToken, attacker), http.StatusUnauthorized)
 		checkStatus(t, badCode(attacker), http.StatusBadGateway)
 	}
 	checks, exchanges := f.gh.Requests("token"), f.gh.Requests("access_token")
-	for _, resp := range []*http.Response{withToken(goodToken, attacker), badCode(attacker)} {
+	for _, resp := range []*http.Response{withToken(member, attacker), badCode(attacker)} {
 		checkStatus(t, resp, http.StatusTooManyRequests)
 		if wait, err := strconv.Atoi(resp.Header.Get("Retry-After")); err != nil || wait < 3500 || wait > 3600 {
 			t.Errorf("got Retry-After %q, want about an hour", resp.Header.Get("Retry-After"))
@@ -580,6 +580,75 @@ func TestFailedLoginLimit(t *testing.T) {
 	for range maxFailedLogins {
 		checkStatus(t, withToken(badToken, other), http.StatusBadGateway)
 		checkStatus(t, badCode(other), http.StatusBadGateway)
+	}
+}
+
+func TestParallelBadTokens(t *testing.T) {
+	// These requests fail before the server contacts S3.
+	s3test.SetEnv(t)
+	f := newFixtureWith(t, nil, "http://127.0.0.1:1", publicURL)
+	resume := make(chan struct{})
+	f.gh.Replace(func(http.ResponseWriter, *http.Request) bool {
+		<-resume
+		return false
+	})
+	statuses := make(chan int)
+	for range maxFailedLogins + 1 {
+		go func() {
+			resp, _ := f.get(t, "/"+unknownID, "Authorization: Bearer nonsense")
+			statuses <- resp.StatusCode
+		}()
+	}
+	// GitHub hasn't answered yet, so this is the request above the limit.
+	if status := <-statuses; status != http.StatusTooManyRequests {
+		t.Errorf("got status %d, want 429", status)
+	}
+	close(resume)
+	for range maxFailedLogins {
+		if status := <-statuses; status != http.StatusUnauthorized {
+			t.Errorf("got status %d, want 401", status)
+		}
+	}
+}
+
+// The clients of these requests have already disconnected.
+func TestDisconnectedClients(t *testing.T) {
+	s3test.SetEnv(t)
+	f := newFixtureWith(t, nil, "http://127.0.0.1:1", publicURL)
+	s := New(Config{PublicURL: publicURL}, nil, f.client, slog.New(slog.DiscardHandler))
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	send := func(handler http.HandlerFunc, target, header, value string) *http.Response {
+		r := httptest.NewRequestWithContext(gone, http.MethodGet, target, nil)
+		r.SetPathValue("uuid", unknownID)
+		r.Header.Set(header, value)
+		w := httptest.NewRecorder()
+		handler(w, r)
+		return w.Result()
+	}
+
+	login := send(s.download, "/"+unknownID, "", "")
+	location, err := login.Location()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := login.Cookies()[0]
+	for range maxFailedLogins / 2 {
+		send(s.download, "/"+unknownID, "Authorization", "Bearer nonsense")
+		send(s.callback, callbackPath+"?code=bad-code&state="+location.Query().Get("state"), "Cookie", cookie.Name+"="+cookie.Value)
+	}
+	checkStatus(t, send(s.download, "/"+unknownID, "Authorization", "Bearer nonsense"), http.StatusTooManyRequests)
+	if tokens, codes := f.gh.Requests("token"), f.gh.Requests("access_token"); tokens != maxFailedLogins/2 || codes != maxFailedLogins/2 {
+		t.Errorf("GitHub checked %d tokens and %d codes, want %d of each", tokens, codes, maxFailedLogins/2)
+	}
+
+	for range 2 {
+		if member, err := s.members.contains(gone, "outsider"); err != nil || member {
+			t.Errorf("contains() = %v, %v", member, err)
+		}
+	}
+	if got := f.gh.Requests("memberships"); got != 1 {
+		t.Errorf("got %d team checks for a non-member, want 1", got)
 	}
 }
 

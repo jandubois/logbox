@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -102,40 +103,45 @@ func (s *Server) cookieMAC(name, value string) []byte {
 // authenticate returns the login name of the client's GitHub user. If it can't,
 // it answers the request itself and returns false. A client that didn't send an
 // Authorization header is then redirected to GitHub's login page.
-func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, id string) (string, bool) {
+//
+// A token from the client counts as a failed login at first. If it is valid,
+// authenticate also returns the window with that count. The caller then passes the
+// window to giveBack, unless the user turns out to be outside the team.
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, id string) (string, *window, bool) {
 	if header := r.Header.Get("Authorization"); header != "" {
 		scheme, token, _ := strings.Cut(header, " ")
 		if !strings.EqualFold(scheme, "Bearer") || token == "" {
 			refuseToken(w)
-			return "", false
+			return "", nil, false
 		}
-		if s.tooManyFailedLogins(w, r) {
-			return "", false
+		attempt, ok := s.countLogin(w, r)
+		if !ok {
+			return "", nil, false
 		}
-		login, err := s.github.CheckToken(r.Context(), token)
+		login, err := s.github.CheckToken(context.WithoutCancel(r.Context()), token)
 		switch {
 		case errors.Is(err, github.ErrInvalidToken):
-			s.failedLogins.allow(clientAddr(r, s.cfg.TrustedProxies))
 			refuseToken(w)
 		case err != nil:
+			s.failedLogins.giveBack(attempt)
 			s.log.Error("can't check a token", "uuid", id, "error", err)
 			http.Error(w, "can't check your token with GitHub, try again later", http.StatusBadGateway)
 		}
-		return login, err == nil
+		return login, attempt, err == nil
 	}
 
 	if session, ok := s.readCookie(r, s.sessionCookie()); ok {
-		return session.Login, true
+		return session.Login, nil, true
 	}
 
 	state, verifier := rand.Text(), rand.Text()+rand.Text() // PKCE needs at least 43 characters
 	if err := s.setCookie(w, s.loginCookie(state), cookieContent{UUID: id, Verifier: verifier}, loginTime); err != nil {
 		s.log.Error("can't create a cookie", "error", err)
 		http.Error(w, "internal error, try again later", http.StatusInternalServerError)
-		return "", false
+		return "", nil, false
 	}
 	http.Redirect(w, r, s.github.AuthorizeURL(s.cfg.PublicURL+callbackPath, state, verifier), http.StatusFound)
-	return "", false
+	return "", nil, false
 }
 
 func refuseToken(w http.ResponseWriter) {
@@ -143,15 +149,20 @@ func refuseToken(w http.ResponseWriter) {
 	http.Error(w, "not a valid bearer token, use a user token from logbox's own GitHub App", http.StatusUnauthorized)
 }
 
-// tooManyFailedLogins refuses the request if GitHub has refused too many bearer
-// tokens and login codes from this client.
-func (s *Server) tooManyFailedLogins(w http.ResponseWriter, r *http.Request) bool {
-	wait := s.failedLogins.wait(clientAddr(r, s.cfg.TrustedProxies))
-	if wait == 0 {
-		return false
+// countLogin counts a login as failed, or refuses the request and returns false if
+// the client has had too many failed logins. Call it before asking GitHub, because
+// parallel requests could otherwise exceed the limit. If GitHub then doesn't refuse
+// the login, pass the window to giveBack.
+//
+// The request to GitHub must continue if the client disconnects. Otherwise the
+// caller wouldn't learn that the login failed, and would give the window back.
+func (s *Server) countLogin(w http.ResponseWriter, r *http.Request) (*window, bool) {
+	attempt, wait := s.failedLogins.allow(clientAddr(r, s.cfg.TrustedProxies))
+	if wait > 0 {
+		refuseTooMany(w, wait, "too many failed logins from your address, open the link to the upload again in an hour")
+		return nil, false
 	}
-	refuseTooMany(w, wait, "too many failed logins from your address, open the link to the upload again in an hour")
-	return true
+	return attempt, true
 }
 
 // callback completes a login. GitHub redirects the browser to it.
@@ -170,15 +181,16 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GitHub login was cancelled or refused, open the link to the upload to try again", http.StatusForbidden)
 		return
 	}
-	if s.tooManyFailedLogins(w, r) {
+	attempt, ok := s.countLogin(w, r)
+	if !ok {
 		return
 	}
-	login, err := s.github.Login(r.Context(), code, s.cfg.PublicURL+callbackPath, pending.Verifier)
+	login, err := s.github.Login(context.WithoutCancel(r.Context()), code, s.cfg.PublicURL+callbackPath, pending.Verifier)
+	if !errors.Is(err, github.ErrLoginRefused) {
+		s.failedLogins.giveBack(attempt)
+	}
 	if err == nil {
 		err = s.setCookie(w, s.sessionCookie(), cookieContent{Login: login}, sessionTime)
-	}
-	if errors.Is(err, github.ErrLoginRefused) {
-		s.failedLogins.allow(clientAddr(r, s.cfg.TrustedProxies))
 	}
 	if err != nil {
 		s.log.Error("login failed", "error", err)

@@ -91,20 +91,9 @@ func newRateLimiter(limit int) *rateLimiter {
 	return &rateLimiter{limit: limit, maxClients: maxClients, clients: map[netip.Prefix]*window{}}
 }
 
-// wait returns how long the client has to wait, without counting anything.
-func (l *rateLimiter) wait(client netip.Prefix) time.Duration {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	w := l.clients[client]
-	if w == nil || w.count < l.limit {
-		return 0
-	}
-	return max(0, time.Until(w.start.Add(time.Hour)))
-}
-
-// allow counts an attempt and returns 0, or returns how long the client has to
-// wait.
-func (l *rateLimiter) allow(client netip.Prefix) time.Duration {
+// allow counts an attempt and returns the window for giveBack, or returns how
+// long the client has to wait.
+func (l *rateLimiter) allow(client netip.Prefix) (*window, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -124,10 +113,18 @@ func (l *rateLimiter) allow(client netip.Prefix) time.Duration {
 		l.order = append(l.order, client)
 	}
 	if w.count >= l.limit {
-		return w.start.Add(time.Hour).Sub(now)
+		return nil, w.start.Add(time.Hour).Sub(now)
 	}
 	w.count++
-	return 0
+	return w, 0
+}
+
+// giveBack undoes the counting of an attempt. It takes the window from allow,
+// because the client may have a new one by now, and that one must not change.
+func (l *rateLimiter) giveBack(w *window) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w.count--
 }
 
 func (l *rateLimiter) forgetOldest() {
