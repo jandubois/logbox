@@ -218,8 +218,12 @@ func (f *fixture) bearerHeader(login string) string {
 
 func TestBrowserDownload(t *testing.T) {
 	s3 := s3test.Start(t)
-	for public, prefix := range map[string]string{publicURL: "__Host-", "http://localhost:8080": ""} {
+	for public, test := range map[string]struct{ prefix, hsts string }{
+		publicURL:               {"__Host-", "max-age=31536000"},
+		"http://localhost:8080": {"", ""},
+	} {
 		t.Run(public, func(t *testing.T) {
+			prefix := test.prefix
 			f := newFixtureWith(t, s3, s3.Endpoint, public)
 			id := f.upload(t, "secret-name", []byte("hello"))
 			b := f.newBrowser(t)
@@ -229,12 +233,13 @@ func TestBrowserDownload(t *testing.T) {
 				t.Errorf("got body %q", body)
 			}
 			for name, want := range map[string]string{
-				"Content-Length":         "5",
-				"Content-Type":           "application/octet-stream",
-				"Content-Disposition":    "attachment; filename*=UTF-8''secret-name",
-				"X-Content-Type-Options": "nosniff",
-				"Repr-Digest":            "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:",
-				"Cache-Control":          "no-store",
+				"Content-Length":            "5",
+				"Content-Type":              "application/octet-stream",
+				"Content-Disposition":       "attachment; filename*=UTF-8''secret-name",
+				"X-Content-Type-Options":    "nosniff",
+				"Repr-Digest":               "sha-256=:LPJNul+wow4m6DsqxbninhsWHlwfp0JecwQzYpOLmCQ=:",
+				"Cache-Control":             "no-store",
+				"Strict-Transport-Security": test.hsts,
 			} {
 				if got := resp.Header.Get(name); got != want {
 					t.Errorf("got %s %q, want %q", name, got, want)

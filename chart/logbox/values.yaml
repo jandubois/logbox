@@ -73,6 +73,10 @@ ingress:
   # Name of an existing TLS secret for the host name. Leave it empty if TLS ends
   # in front of the Ingress controller.
   tlsSecretName: ""
+  # If the Ingress controller also accepts plain HTTP, let it redirect to HTTPS.
+  # Otherwise users may send their logs unencrypted. Browsers remember to use HTTPS
+  # after their first visit with it, but curl doesn't.
+  #
   # An upload can take up to an hour and be as large as limits.maxFileMiB. Most
   # Ingress controllers need settings for that.
   #

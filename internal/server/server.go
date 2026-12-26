@@ -127,7 +127,7 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	srv := newHTTPServer(mux, s.log)
+	srv := newHTTPServer(s.requireHTTPS(mux), s.log)
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()
@@ -145,6 +145,17 @@ func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	}
 	s.transfers.Wait()
 	return nil
+}
+
+// requireHTTPS makes browsers use only HTTPS from now on, if the public URL does.
+func (s *Server) requireHTTPS(handler http.Handler) http.Handler {
+	if !strings.HasPrefix(s.cfg.PublicURL, "https:") {
+		return handler
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000") // a year
+		handler.ServeHTTP(w, r)
+	})
 }
 
 func newHTTPServer(handler http.Handler, log *slog.Logger) *http.Server {
