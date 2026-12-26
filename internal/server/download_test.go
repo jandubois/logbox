@@ -472,6 +472,18 @@ func TestRemovedMember(t *testing.T) {
 	checkStatus(t, resp, http.StatusForbidden)
 }
 
+func TestWrongAccount(t *testing.T) {
+	f := newFixture(t)
+	id := f.upload(t, "file", []byte("hello"))
+	b := f.newBrowser(t)
+	f.gh.SetUser("outsider")
+	resp, _ := b.open(t, publicURL+"/"+id)
+	checkStatus(t, resp, http.StatusForbidden)
+	f.gh.SetUser("octocat")
+	resp, _ = b.open(t, publicURL+"/"+id)
+	checkStatus(t, resp, http.StatusOK)
+}
+
 func TestNonMemberIsRemembered(t *testing.T) {
 	f := newFixture(t)
 	id := f.upload(t, "file", []byte("hello"))

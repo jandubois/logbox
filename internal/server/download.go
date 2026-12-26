@@ -51,6 +51,10 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	}
 	if !member {
 		log.Warn("download refused", "reason", "not a team member")
+		if attempt == nil {
+			// Let the user log in again, perhaps with another GitHub account.
+			s.deleteCookie(w, s.sessionCookie())
+		}
 		http.Error(w, "only members of the configured GitHub team can download uploads. If you just joined it, try again in a minute.", http.StatusForbidden)
 		return
 	}
