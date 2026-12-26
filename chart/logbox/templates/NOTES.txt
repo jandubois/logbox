@@ -21,6 +21,9 @@ all uploads, even those in issues with the label "{{ .Values.retention.deleteLab
 {{- if .Values.testStorage.enabled }}
 
 WARNING: testStorage.enabled is on. This storage isn't for production, and
-uninstalling the chart deletes all uploads. Logbox may log errors about the
-bucket and the uploads while the storage is still starting. You can ignore those.
+uninstalling the chart deletes all uploads. Whenever logbox starts, it may log
+errors about the bucket and the uploads, because the storage may still
+be starting, or the network policy may not let the new Pod connect to it yet.
+Logbox lists the uploads again every {{ .Values.retention.cleanupInterval }}. You can ignore the errors if
+they don't come back then.
 {{- end }}
