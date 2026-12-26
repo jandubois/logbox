@@ -13,6 +13,11 @@ Check its log after the start:
   repo. If the label exists, logbox doesn't log anything about it.
 - A warning about versioning means that S3 may keep copies of deleted uploads. An
   error means that logbox couldn't check the bucket.
+{{- if not .Values.trustedProxies }}
+
+WARNING: trustedProxies is empty, so all users share the limits for uploads and
+failed logins. One stranger can use them up and lock everyone out.
+{{- end }}
 {{- if .Values.retention.dryRun }}
 
 WARNING: retention.dryRun is on, so logbox only logs what it would delete. It keeps

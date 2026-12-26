@@ -29,6 +29,12 @@ github:
   clientID: ""
   # Issues in these repos decide when logbox deletes an upload. Write each repo
   # as owner/repo.
+  #
+  # If you rename a repo, change its name here before anybody creates a new repo
+  # with the old name. While only the name here is wrong, logbox can't read the
+  # issues and doesn't delete any finished uploads. But if a new repo has the old
+  # name, logbox reads the issues of the new repo, doesn't find any mentions, and
+  # deletes the uploads.
   repos: []
   # Name of an existing Kubernetes secret in the namespace of the release, with
   # these keys:
@@ -108,9 +114,9 @@ ingress:
 # controller, such as [10.42.0.0/16]. Logbox reads the client address from the
 # X-Forwarded-For header only if the request comes from one of them. Without
 # this setting, every request seems to come from the proxy, so all users share
-# one limit for uploads per hour, and one for failed logins. The proxy must see
-# the real client addresses too, so check whether the load balancer in front of
-# it keeps them.
+# the limits for uploads per hour, simultaneous uploads and failed logins. One
+# stranger can then lock everyone out. The proxy must see the real client
+# addresses too, so check whether the load balancer in front of it keeps them.
 trustedProxies: []
 
 serviceAccount:
@@ -129,7 +135,8 @@ limits:
   maxFileMiB: 500
   # Logbox refuses an upload if the total size of all uploads would exceed this.
   maxTotalGiB: 100
-  # Each client address has its own limit.
+  # Each client address has its own limit. An address can also have at most 4
+  # uploads in progress at the same time. That number is fixed.
   uploadsPerHour: 20
 
 retention:

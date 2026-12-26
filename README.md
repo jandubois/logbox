@@ -91,6 +91,10 @@ Logbox needs these permissions:
 | `uploads/*` in the bucket | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload` |
 | `deleted/*` in the bucket | `s3:GetObject`, `s3:PutObject` |
 
+Don't restrict `s3:ListBucket` to a prefix. S3 would then answer with status 403
+instead of 404 when a file doesn't exist. Then logbox couldn't finish a
+deletion, and all later cleanups would fail too.
+
 Logbox can get these permissions from an IAM role or from an access key. The
 comments on `serviceAccount` and `s3.secretName` in `values.yaml` describe both.
 
@@ -115,8 +119,8 @@ optional. Also look at these settings:
 
 - **`ingress.tlsSecretName`:** the name of the Kubernetes secret with your TLS
   certificate.
-- **`trustedProxies`:** without it, all users share one limit for uploads per
-  hour.
+- **`trustedProxies`:** without it, all users share the limits for uploads and
+  failed logins, so one stranger can lock everyone out.
 - **`ingress.annotations`:** most Ingress controllers refuse large uploads or cut
   off slow ones until you change their settings. The comment describes how.
 - **`retention.dryRun`:** set it to `true` for the first days. Logbox then only
