@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rancher-sandbox/logbox/internal/github"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/github"
 )
 
 const (

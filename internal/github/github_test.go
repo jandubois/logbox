@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rancher-sandbox/logbox/internal/githubtest"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/githubtest"
 )
 
 func newClient(gh *githubtest.Server) *Client {

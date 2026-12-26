@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rancher-sandbox/logbox/internal/client"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/client"
 )
 
 const loginHelp = `Use logbox login once for each logbox server, before the first logbox get, and

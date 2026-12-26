@@ -19,10 +19,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/rancher-sandbox/logbox/internal/github"
-	"github.com/rancher-sandbox/logbox/internal/githubtest"
-	"github.com/rancher-sandbox/logbox/internal/s3test"
-	"github.com/rancher-sandbox/logbox/internal/store"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/github"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/githubtest"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/s3test"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/store"
 )
 
 const day = 24 * time.Hour

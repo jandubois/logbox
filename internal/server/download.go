@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rancher-sandbox/logbox/internal/store"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/store"
 )
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {

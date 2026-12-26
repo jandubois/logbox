@@ -165,7 +165,7 @@ retention:
 # Container.
 # ---------------------------------------------------------------------------
 
-image: ghcr.io/rancher-sandbox/logbox:0.1.0
+image: ghcr.io/rancher-sandbox/rancher-desktop-logbox:0.1.0
 
 resources:
   requests:

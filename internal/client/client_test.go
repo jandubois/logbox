@@ -28,11 +28,11 @@ import (
 
 	"github.com/zalando/go-keyring"
 
-	"github.com/rancher-sandbox/logbox/internal/github"
-	"github.com/rancher-sandbox/logbox/internal/githubtest"
-	"github.com/rancher-sandbox/logbox/internal/s3test"
-	"github.com/rancher-sandbox/logbox/internal/server"
-	"github.com/rancher-sandbox/logbox/internal/store"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/github"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/githubtest"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/s3test"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/server"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/store"
 )
 
 const unknownID = "00000000-0000-4000-8000-000000000000"

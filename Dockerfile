@@ -12,7 +12,7 @@ ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /logbox ./cmd/logbox
 
 FROM scratch
-LABEL org.opencontainers.image.source="https://github.com/rancher-sandbox/logbox" \
+LABEL org.opencontainers.image.source="https://github.com/rancher-sandbox/rancher-desktop-logbox" \
       org.opencontainers.image.licenses="Apache-2.0"
 # Logbox needs the CA certificates for its requests to GitHub and S3.
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

@@ -26,7 +26,7 @@ On the command line, install logbox with Go and log in once for each server.
 After that, `logbox get` downloads the file and verifies its checksum:
 
 ```sh
-go install github.com/rancher-sandbox/logbox/cmd/logbox@latest
+go install github.com/rancher-sandbox/rancher-desktop-logbox/cmd/logbox@latest
 logbox login https://logs.example.com
 logbox get https://logs.example.com/0b6e0c4e-6f0c-4b7e-9d53-5c2f3f0e8a11
 ```

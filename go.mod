@@ -1,4 +1,4 @@
-module github.com/rancher-sandbox/logbox
+module github.com/rancher-sandbox/rancher-desktop-logbox
 
 go 1.27.5
 

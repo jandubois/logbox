@@ -7,4 +7,4 @@ name: logbox
 description: Private log uploads for GitHub issues
 type: application
 version: 0.1.0
-home: https://github.com/rancher-sandbox/logbox
+home: https://github.com/rancher-sandbox/rancher-desktop-logbox

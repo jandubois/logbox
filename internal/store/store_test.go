@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rancher-sandbox/logbox/internal/s3test"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/s3test"
 )
 
 func newStore(t *testing.T, s3 *s3test.Server) *Store {

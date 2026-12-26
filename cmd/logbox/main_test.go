@@ -21,10 +21,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
-	"github.com/rancher-sandbox/logbox/internal/github"
-	"github.com/rancher-sandbox/logbox/internal/githubtest"
-	"github.com/rancher-sandbox/logbox/internal/s3test"
-	"github.com/rancher-sandbox/logbox/internal/store"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/github"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/githubtest"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/s3test"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/store"
 )
 
 func TestCheckTeam(t *testing.T) {

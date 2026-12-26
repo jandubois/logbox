@@ -24,11 +24,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rancher-sandbox/logbox/internal/client"
-	"github.com/rancher-sandbox/logbox/internal/github"
-	"github.com/rancher-sandbox/logbox/internal/retention"
-	"github.com/rancher-sandbox/logbox/internal/server"
-	"github.com/rancher-sandbox/logbox/internal/store"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/client"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/github"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/retention"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/server"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/store"
 )
 
 const mainHelp = `Use logbox to download log files that users have uploaded for GitHub issues.
