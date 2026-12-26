@@ -217,6 +217,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
+		s.log.Error("upload refused, because the storage is full", "limit", s.cfg.MaxTotalSize)
 		http.Error(w, "storage is full", http.StatusInsufficientStorage)
 		return
 	}

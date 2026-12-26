@@ -464,7 +464,8 @@ func TestTotalSizeLimit(t *testing.T) {
 
 	resp, _ := s.put(t, "/stored-files-count", mib, bytes.NewReader(make([]byte, mib)), "")
 	checkStatus(t, resp, http.StatusInsufficientStorage)
-	s.logs.check(t, slices.Repeat([]string{"INFO upload finished"}, accepted)...)
+	full := "ERROR upload refused, because the storage is full"
+	s.logs.check(t, slices.Concat(slices.Repeat([]string{full}, refused), slices.Repeat([]string{"INFO upload finished"}, accepted), []string{full})...)
 }
 
 // gateReader is an empty reader that blocks until the channel is closed.
