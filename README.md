@@ -31,6 +31,11 @@ logbox login https://logs.example.com
 logbox get https://logs.example.com/0b6e0c4e-6f0c-4b7e-9d53-5c2f3f0e8a11
 ```
 
+This `go install` command fails until the repo has moved to `rancher-sandbox`.
+Until then, clone the repo and run `make install` in it. That installs logbox in
+`/usr/local/bin`. If you can't write to that directory, choose another one, as in
+`make install BINDIR=~/.local/bin`.
+
 Add `--help` to a command for details.
 
 The files come from anonymous users, so don't trust what is in them.
@@ -134,19 +139,88 @@ optional. Also look at these settings:
   tells users when logbox deletes their files. So remember to set it back to
   `false` afterwards.
 
-Then run this command in a clone of this repo:
+We will publish the image only after the repo has moved to `rancher-sandbox`.
+Until then, build it in a clone of this repo, for the platform of your cluster's
+nodes. Push it to a registry from which they can pull without a Kubernetes pull
+secret, and set `image` in your file to the same name:
+
+```sh
+docker build --platform linux/amd64 --tag registry.example.com/logbox:0.1.0 .
+docker push registry.example.com/logbox:0.1.0
+```
+
+Then run this command in the clone:
 
 ```sh
 helm install logbox chart/logbox --namespace logbox --values my-values.yaml
 ```
 
-Helm then prints what to look for in the log of the server. Logbox writes one
-line in JSON for each upload, download and deletion. The line for a download has
-the user's GitHub login, even if logbox refused the download because the user
-isn't in the team.
+Helm then prints what to look for in the log of the server.
 
-To change a setting later, edit your file and run the Helm command again with
-`upgrade` instead of `install`.
+## Run the server
+
+### Give people access
+
+To let people download files, add them to the GitHub team. Those who aren't in the
+team's organization yet, such as people from another organization, have to join it
+too. So an owner of the team's organization has to add them, and GitHub sends them
+an invitation. They can download files as soon as they accept it.
+
+Logbox checks the team before each download, so when you remove somebody from the
+team, they lose access at once.
+
+### Watch the log
+
+Logbox writes one line in JSON for each upload, download and deletion. The line
+for a download has the user's GitHub login, even if logbox refused the download
+because the user isn't in the team. Kubernetes deletes the log together with the
+Pod, so collect it somewhere else if you want to know later who downloaded a file.
+
+A line with the level `ERROR` can be harmless, for example when GitHub was down
+for a moment. But look into these messages if they keep coming back:
+
+| Message | What to do |
+|---|---|
+| `can't read the issues, so this pass doesn't delete any complete uploads` | Check the names in `github.repos`, and whether the GitHub App can read these repos. |
+| `can't list the uploads` or `can't delete upload` | Check the bucket and the permissions for it. |
+| `upload refused, because the storage is full` | Raise `limits.maxTotalGiB`, or shorten `retention.keepClosed` or `retention.keepUnreferenced`. |
+| `login failed` | Check the client secret of the GitHub App. |
+
+`https://logs.example.com/healthz` answers `ok` as long as the server runs. It
+doesn't check S3 or GitHub.
+
+### Change a setting or update logbox
+
+To change a setting, edit your file and run the Helm command again with `upgrade`
+instead of `install`.
+
+To update logbox, check out the new version of this repo and run the same command.
+The chart contains the name of the published image, but `image` in your file
+overrides it. So if you build the image yourself, first push the new one with a
+new tag, and change the tag in your file.
+
+Both usually restart logbox. The old Pod stops before the new one starts, so for a
+short time users can't upload or download. Logbox gives running transfers 20
+seconds to finish, and then cuts them off.
+
+### Replace a key
+
+1. Create the new key, but don't delete the old one yet.
+2. Delete the Kubernetes secret and create it again. You need the files for all of
+   its keys, also for those that didn't change. The comments on
+   `github.secretName` and `s3.secretName` in `values.yaml` describe how.
+3. Restart logbox with
+   `kubectl rollout restart deployment/logbox --namespace logbox`.
+4. Download a file in a private browser window, so that you have to log in again.
+   If that works, delete the old key.
+
+If you replace `cookie-key`, everyone has to log in again in the browser.
+
+### Uninstall logbox
+
+Run `helm uninstall logbox --namespace logbox`. This doesn't delete the Kubernetes
+secrets, the bucket or the files in it. Delete them yourself, because without
+logbox the files stay forever.
 
 ## Development
 
