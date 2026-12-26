@@ -175,7 +175,7 @@ func (f *fixture) checkOutput(t *testing.T, text string) {
 			t.Errorf("output contains a secret: %q", text)
 		}
 	}
-	if clean := printable(text, '?'); clean != strings.ReplaceAll(text, "\n", "?") {
+	if clean := Printable(text, '?'); clean != strings.ReplaceAll(text, "\n", "?") {
 		t.Errorf("output contains control characters: %q", text)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rancher-sandbox/logbox/internal/client"
 	"github.com/rancher-sandbox/logbox/internal/github"
 	"github.com/rancher-sandbox/logbox/internal/retention"
 	"github.com/rancher-sandbox/logbox/internal/server"
@@ -82,7 +83,9 @@ func main() {
 		err = usageError(fmt.Sprintf("unknown command %q; use get, login or serve, or see logbox --help", command))
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "logbox:", err)
+		// The error can contain text from a server, such as the names in its TLS
+		// certificate.
+		fmt.Fprintln(os.Stderr, "logbox:", client.Printable(err.Error(), '?'))
 		if _, ok := errors.AsType[usageError](err); ok {
 			os.Exit(2)
 		}

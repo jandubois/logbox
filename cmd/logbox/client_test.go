@@ -79,6 +79,7 @@ func TestCommandLine(t *testing.T) {
 		"login":                             {2, "", "needs one argument"},
 		"serve extra":                       {2, "", "unexpected argument \"extra\"; see logbox serve --help"},
 		"get --wrong x":                     {2, "", "-wrong; see logbox get --help"},
+		"get --\x1b[2J x":                   {2, "", "-?[2J; see logbox get --help"},
 		"login http://logs.example.com":     {1, "", "must start with https://"},
 		"get https://example.com/" + testID: {1, "", "not logged in to https://example.com,"},
 		"get " + srv.URL + "/" + testID:     {0, testID + "\n", ""},

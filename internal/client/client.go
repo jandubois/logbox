@@ -178,9 +178,9 @@ func parseLink(link string) (server, id string, err error) {
 	return "", "", errors.New("the link, or --server and the UUID together, must have the form https://<host>/<uuid>, without a user name or query, and the UUID must be complete and in lower case")
 }
 
-// printable replaces control characters, and others that a terminal wouldn't
+// Printable replaces control characters, and others that a terminal wouldn't
 // show, such as those that change the direction of text.
-func printable(s string, replacement rune) string {
+func Printable(s string, replacement rune) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsPrint(r) {
 			return r

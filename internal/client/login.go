@@ -111,7 +111,7 @@ func (c *Client) deviceLogin(ctx context.Context, clientID string) (credentials,
 		return credentials{}, fmt.Errorf("GitHub can't start the login (%q); ask the server's operator to check the GitHub App and its device flow setting", device.Error)
 	}
 	_, _ = fmt.Fprintf(c.stderr, "Open %s in a browser and enter the code %s\nWaiting for GitHub...\n",
-		printable(device.VerificationURI, '?'), printable(device.UserCode, '?'))
+		Printable(device.VerificationURI, '?'), Printable(device.UserCode, '?'))
 
 	interval := device.Interval
 	if interval <= 0 {

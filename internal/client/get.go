@@ -134,7 +134,7 @@ func newStatusError(resp *http.Response) *statusError {
 	}
 	// The message is only a hint, so an incomplete one is fine.
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxMessage))
-	message := printable(strings.TrimSpace(string(body)), ' ')
+	message := Printable(strings.TrimSpace(string(body)), ' ')
 	if message == "" {
 		message = "the server didn't give a reason; try again later"
 	}
@@ -169,7 +169,7 @@ func localName(id, disposition string) string {
 			return '_'
 		}
 		return r
-	}, printable(name, '_'))
+	}, Printable(name, '_'))
 	// Keep the end of a long name, because it has the file type.
 	for len(name) > maxFilename {
 		_, size := utf8.DecodeRuneInString(name)
