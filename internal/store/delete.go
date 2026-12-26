@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -21,6 +23,9 @@ import (
 // deletedPrefix is outside prefix, so that listing the uploads doesn't include
 // the deletion records.
 const deletedPrefix = "deleted/"
+
+// maxInfoReads is how many info.json files List reads at the same time.
+const maxInfoReads = 16
 
 // Upload is a stored upload in a listing.
 type Upload struct {
@@ -49,38 +54,104 @@ type Deletion struct {
 // List returns all uploads with an info.json, and all data without one.
 func (s *Store) List(ctx context.Context) ([]Upload, []Incomplete, error) {
 	stored := map[string]time.Time{} // by id
-	var uploads []Upload
+	var ids []string                 // of the uploads with an info.json
 	err := s.eachObject(ctx, func(object types.Object) {
 		id, file, _ := strings.Cut(strings.TrimPrefix(aws.ToString(object.Key), prefix), "/")
 		switch file {
 		case "data":
 			stored[id] = aws.ToTime(object.LastModified)
 		case "info.json":
-			uploads = append(uploads, Upload{ID: id, UploadedAt: aws.ToTime(object.LastModified)})
+			ids = append(ids, id)
 		}
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	for i, upload := range uploads {
-		if _, ok := stored[upload.ID]; ok {
-			delete(stored, upload.ID)
+	times, err := s.readUploadTimes(ctx, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	var uploads []Upload
+	for _, id := range ids {
+		_, hasData := stored[id]
+		delete(stored, id)
+		uploadedAt, ok := times[id]
+		if !ok {
+			continue // info.json has disappeared since the listing
+		}
+		upload := Upload{ID: id, UploadedAt: uploadedAt}
+		if hasData {
+			uploads = append(uploads, upload)
 			continue
 		}
 		// An upload that finished during the listing also looks like this, so ask
 		// again.
-		_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: aws.String(dataKey(upload.ID))})
+		_, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: aws.String(dataKey(id))})
 		if _, ok := errors.AsType[*types.NotFound](err); ok {
-			uploads[i].Interrupted = true
+			upload.Interrupted = true
 		} else if err != nil {
-			return nil, nil, fmt.Errorf("look for %s: %w", dataKey(upload.ID), err)
+			return nil, nil, fmt.Errorf("look for %s: %w", dataKey(id), err)
 		}
+		uploads = append(uploads, upload)
 	}
 	var incomplete []Incomplete
 	for id, storedAt := range stored {
 		incomplete = append(incomplete, Incomplete{ID: id, StoredAt: storedAt})
 	}
 	return uploads, incomplete, nil
+}
+
+// readUploadTimes returns the upload times of the given uploads. It leaves out
+// those without an info.json. S3's own time isn't usable, because copying the
+// bucket changes it.
+//
+// It keeps the times in memory, even after an error, so that the next call reads
+// only what is missing.
+func (s *Store) readUploadTimes(ctx context.Context, ids []string) (map[string]time.Time, error) {
+	s.mu.Lock()
+	known := s.uploadTimes
+	s.uploadTimes = make(map[string]time.Time, len(ids)) // forgets deleted uploads
+	var missing []string
+	for _, id := range ids {
+		if uploadedAt, ok := known[id]; ok {
+			s.uploadTimes[id] = uploadedAt
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	s.mu.Unlock()
+
+	slots := make(chan struct{}, maxInfoReads)
+	failures := make(chan error, len(missing))
+	var wg sync.WaitGroup
+	for _, id := range missing {
+		slots <- struct{}{}
+		if len(failures) > 0 {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			info, err := s.info(ctx, id)
+			if errors.Is(err, ErrNotFound) {
+				return
+			}
+			if err != nil {
+				failures <- err
+				return
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.uploadTimes[id] = info.UploadedAt
+		})
+	}
+	wg.Wait()
+	close(failures)
+	if err := <-failures; err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.uploadTimes), nil
 }
 
 // ListMultipart returns the unfinished multipart uploads.

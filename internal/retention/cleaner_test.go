@@ -166,7 +166,7 @@ func TestMentions(t *testing.T) {
 		{Number: 6, Body: "from the body " + id(7), Comments: []string{id(6)}, Unlisted: true},
 		{Number: 7, Comments: []string{id(8)}, Unlisted: true, Missing: http.StatusNotFound},
 		{Number: 10, Comments: []string{id(12)}, Unlisted: true, Missing: http.StatusMovedPermanently},
-		// GitHub's clock may be behind S3's.
+		// GitHub's clock may be behind logbox's.
 		{Number: 8, Body: id(9), UpdatedAt: time.Now().Add(-50 * time.Minute)},
 		{Number: 9, Body: id(10), UpdatedAt: time.Now().Add(-70 * time.Minute)},
 	}}, githubtest.Repo{Name: "acme/two", Issues: []githubtest.Issue{{Number: 1, Body: id(11)}}})
@@ -179,6 +179,18 @@ func TestMentions(t *testing.T) {
 		"deleted 12: "+reasonUnreferenced,
 		"summary uploads=12 deleted=3")
 	f.checkUploads(t, 1, 2, 3, 4, 5, 6, 7, 9, 11)
+}
+
+// Copying the bucket gives all files a new modification time.
+func TestCopiedBucket(t *testing.T) {
+	f := newFixture(t)
+	f.s3.Put(t, "uploads/"+id(1)+"/data", "x")
+	f.s3.Put(t, "uploads/"+id(1)+"/info.json", `{"uploaded_at":"`+time.Now().Add(-30*day).Format(time.RFC3339)+`"}`)
+	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{
+		{Number: 1, Body: id(1), UpdatedAt: time.Now().Add(-29 * day)},
+	}}, githubtest.Repo{Name: "acme/two"})
+	f.skew = 8 * day
+	f.check(t, "summary uploads=1")
 }
 
 func TestLabelDeletesAtOnce(t *testing.T) {

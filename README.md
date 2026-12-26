@@ -78,6 +78,11 @@ each deleted file, and turning it off later doesn't remove the old copies. If yo
 can't avoid versioning, add a lifecycle rule that soon expires old versions.
 Backups and replication of the bucket keep copies too.
 
+If you move to another bucket later, stop logbox before you copy the files, and
+start it again only when the copy is complete. Logbox stores each upload as two
+objects. If it finds only one of them in the new bucket, it assumes that the
+upload is incomplete or partly deleted, and removes the rest.
+
 Logbox needs these permissions:
 
 | Resource | Actions |

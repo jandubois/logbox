@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -68,6 +69,9 @@ type Store struct {
 
 	putTimeout     time.Duration
 	cleanupTimeout time.Duration
+
+	mu          sync.Mutex
+	uploadTimes map[string]time.Time // by id, from info.json
 }
 
 // New returns a Store without contacting S3.
@@ -99,6 +103,7 @@ func New(ctx context.Context, cfg Config) (*Store, error) {
 		uploader:       uploader,
 		putTimeout:     PutTimeout,
 		cleanupTimeout: cleanupTimeout,
+		uploadTimes:    map[string]time.Time{},
 	}, nil
 }
 
@@ -168,20 +173,28 @@ func (s *Store) put(ctx context.Context, id, filename string, body io.Reader) (I
 // Get opens an upload. The caller must close the returned data. Cancelling ctx
 // also stops the reading of the data.
 func (s *Store) Get(ctx context.Context, id string) (Info, io.ReadCloser, error) {
-	infoObject, err := s.open(ctx, infoKey(id))
+	info, err := s.info(ctx, id)
 	if err != nil {
 		return Info{}, nil, err
-	}
-	defer func() { _ = infoObject.Close() }()
-	var info Info
-	if err := json.NewDecoder(infoObject).Decode(&info); err != nil {
-		return Info{}, nil, fmt.Errorf("read info.json: %w", err)
 	}
 	data, err := s.open(ctx, dataKey(id))
 	if err != nil {
 		return Info{}, nil, err
 	}
 	return info, data, nil
+}
+
+func (s *Store) info(ctx context.Context, id string) (Info, error) {
+	object, err := s.open(ctx, infoKey(id))
+	if err != nil {
+		return Info{}, err
+	}
+	defer func() { _ = object.Close() }()
+	var info Info
+	if err := json.NewDecoder(object).Decode(&info); err != nil {
+		return Info{}, fmt.Errorf("read %s: %w", infoKey(id), err)
+	}
+	return info, nil
 }
 
 func (s *Store) open(ctx context.Context, key string) (io.ReadCloser, error) {

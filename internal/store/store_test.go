@@ -13,8 +13,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,6 +105,78 @@ func TestGetIncomplete(t *testing.T) {
 			t.Errorf("without %s: got error %v, want ErrNotFound", missing, err)
 		}
 	}
+}
+
+func TestListReadsUploadTimes(t *testing.T) {
+	s3 := s3test.Start(t)
+	var broken, vanishing string
+	var mu sync.Mutex
+	var reads []string
+	st := newStore(t, &s3test.Server{Endpoint: s3.Proxy(t, func(r *http.Request) bool {
+		id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/"+s3test.Bucket+"/uploads/"), "/info.json")
+		if !ok || r.Method != http.MethodGet {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		reads = append(reads, id)
+		if id == vanishing {
+			s3.Delete(t, "uploads/"+id+"/info.json")
+		}
+		return id == broken
+	}, nil)})
+	// put stores an upload from the first day of a month in 2020.
+	put := func(id string, month time.Month) {
+		s3.Put(t, "uploads/"+id+"/data", "x")
+		info, err := json.Marshal(Info{UploadedAt: time.Date(2020, month, 1, 0, 0, 0, 0, time.UTC)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s3.Put(t, "uploads/"+id+"/info.json", string(info))
+	}
+	// check calls List and compares the IDs and months of the uploads. It also
+	// compares for which uploads List has read info.json.
+	check := func(wantUploads, wantReads string) {
+		t.Helper()
+		reads = nil
+		uploads, incomplete, err := st.List(t.Context())
+		if err != nil || len(incomplete) > 0 {
+			t.Errorf("got incomplete uploads %v, error %v", incomplete, err)
+		}
+		var got []string
+		for _, upload := range uploads {
+			got = append(got, upload.ID+" "+upload.UploadedAt.Format("Jan"))
+		}
+		if got := strings.Join(got, ", "); got != wantUploads {
+			t.Errorf("got uploads %q, want %q", got, wantUploads)
+		}
+		slices.Sort(reads)
+		if got := strings.Join(reads, " "); got != wantReads {
+			t.Errorf("read the times of %q, want %q", got, wantReads)
+		}
+	}
+
+	put("a", time.January)
+	put("b", time.February)
+	put("c", time.March)
+	broken = "c"
+	if _, _, err := st.List(t.Context()); err == nil || !strings.Contains(err.Error(), "uploads/c/info.json") {
+		t.Errorf("got error %v, want one about c", err)
+	}
+	broken = ""
+	check("a Jan, b Feb, c Mar", "c")
+	check("a Jan, b Feb, c Mar", "")
+
+	put("d", time.April)
+	vanishing = "d"
+	check("a Jan, b Feb, c Mar", "d")
+
+	s3.Delete(t, "uploads/a/data")
+	s3.Delete(t, "uploads/a/info.json")
+	s3.Delete(t, "uploads/d/data")
+	check("b Feb, c Mar", "")
+	put("a", time.May)
+	check("a May, b Feb, c Mar", "a")
 }
 
 func TestPutTimeout(t *testing.T) {

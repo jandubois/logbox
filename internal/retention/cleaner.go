@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	// clockMargin allows for a difference between GitHub's clock and S3's.
+	// clockMargin allows for a difference between GitHub's clock and logbox's.
 	clockMargin = time.Hour
 	// incompleteLimit is much longer than store.PutTimeout, so nothing that is
 	// older can belong to a running upload.
