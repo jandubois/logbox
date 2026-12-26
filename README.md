@@ -1,0 +1,171 @@
+# Logbox
+
+Logs can contain passwords and details about internal networks, but anyone can
+download a file that is attached to a public GitHub issue. With logbox, users
+upload the file to a server instead and put a link to it in their issue. Only
+members of one GitHub team can download the file. Logbox deletes it some time
+after the issue is closed.
+
+## Upload a file
+
+Open the address of the server in a browser and choose a file. You don't need to
+log in. Then paste the link into your GitHub issue.
+
+You can also upload with curl, which prints the link:
+
+```sh
+curl --upload-file logs.zip https://logs.example.com/
+```
+
+## Download a file
+
+Open the link in a browser and log in with GitHub. Members of the team then get
+the file.
+
+On the command line, install logbox with Go and log in once for each server.
+After that, `logbox get` downloads the file and verifies its checksum:
+
+```sh
+go install github.com/rancher-sandbox/logbox/cmd/logbox@latest
+logbox login https://logs.example.com
+logbox get https://logs.example.com/0b6e0c4e-6f0c-4b7e-9d53-5c2f3f0e8a11
+```
+
+Add `--help` to a command for details.
+
+The files come from anonymous users, so don't trust what is in them.
+
+## When logbox deletes a file
+
+Every 15 minutes, logbox reads the GitHub issues of the configured repos and
+applies the first rule that matches:
+
+| The file is mentioned in | Logbox deletes it |
+|---|---|
+| an issue with the label `delete-logs` | within 15 minutes |
+| an open issue | not yet |
+| closed issues only | 90 days after the last of them was closed, but at the earliest 7 days after the upload |
+| no issue | 7 days after the upload |
+
+These are the default times. The server's operator can change them.
+
+- Pull requests count as issues. A mention counts in the description and in the
+  comments, but not in a code review.
+- The label also applies to files that somebody adds to the issue later. To send
+  logs again, open a new issue.
+- After the deletion, the link tells team members when and why logbox deleted the
+  file.
+
+## Set up a server
+
+You need:
+
+- a Kubernetes cluster with an Ingress controller
+- Helm and kubectl
+- a namespace in the cluster, called `logbox` in the examples below
+- a DNS name that points to the Ingress controller, and a TLS certificate for it
+- a private S3 bucket
+- outgoing connections from the cluster to S3, `github.com` and `api.github.com`
+- a GitHub App, which an owner of the GitHub organization has to create or
+  approve
+
+The comments in [`values.yaml`](chart/logbox/values.yaml) describe all settings.
+
+### S3 bucket
+
+Use a new bucket and leave versioning off. With versioning, S3 keeps a copy of
+each deleted file, and turning it off later doesn't remove the old copies. If you
+can't avoid versioning, add a lifecycle rule that soon expires old versions.
+Backups and replication of the bucket keep copies too.
+
+Logbox needs these permissions:
+
+| Resource | Actions |
+|---|---|
+| the bucket | `s3:ListBucket`, `s3:ListBucketMultipartUploads`, `s3:GetBucketVersioning` |
+| `uploads/*` in the bucket | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload` |
+| `deleted/*` in the bucket | `s3:GetObject`, `s3:PutObject` |
+
+Logbox can get these permissions from an IAM role or from an access key. The
+comments on `serviceAccount` and `s3.secretName` in `values.yaml` describe both.
+
+### GitHub App
+
+1. Create a GitHub App in the organization of the team. `values.yaml` lists its
+   settings under `github`.
+2. Install the app in the organization, and give it access to the repos whose
+   issues logbox should read.
+3. Create a client secret and a private key for the app. Store both in a
+   Kubernetes secret, together with a random key for cookies. The comment on
+   `github.secretName` in `values.yaml` has the commands.
+4. Create the label `delete-logs` in each of the repos.
+
+Logbox only reads from GitHub. It doesn't change issues or labels.
+
+### Install the chart
+
+Write your settings to a file such as `my-values.yaml`. Set everything in the
+first section of `values.yaml`, "Required settings", except what is marked as
+optional. Also look at these settings:
+
+- **`ingress.tlsSecretName`:** the name of the Kubernetes secret with your TLS
+  certificate.
+- **`trustedProxies`:** without it, all users share one limit for uploads per
+  hour.
+- **`ingress.annotations`:** most Ingress controllers refuse large uploads or cut
+  off slow ones until you change their settings. The comment describes how.
+- **`retention.dryRun`:** set it to `true` for the first days. Logbox then only
+  logs what it would delete. The upload page doesn't mention this, and still
+  tells users when logbox deletes their files. So remember to set it back to
+  `false` afterwards.
+
+Then run this command in a clone of this repo:
+
+```sh
+helm install logbox chart/logbox --namespace logbox --values my-values.yaml
+```
+
+Helm then prints what to look for in the log of the server. Logbox writes one
+line in JSON for each upload, download and deletion. The line for a download has
+the user's GitHub login, even if logbox refused the download because the user
+isn't in the team.
+
+To change a setting later, edit your file and run the Helm command again with
+`upgrade` instead of `install`.
+
+## Development
+
+You need Go, golangci-lint and Helm. The tests use
+[versitygw](https://github.com/versity/versitygw) as their S3 server, so install
+it once:
+
+```sh
+make versitygw
+make test lint lint-chart
+```
+
+To try logbox in Rancher Desktop:
+
+1. Select the container engine dockerd (moby), turn on Kubernetes, and run
+   `make image`.
+2. Run `kubectl create namespace logbox`. Then follow the steps under
+   [GitHub App](#github-app) to create an app for testing. Its callback URL is
+   `http://localhost/auth/callback`.
+3. Raise the timeout of Traefik's entry point `web`, or it cuts off uploads after
+   60 seconds. The comment on `ingress.annotations` in `values.yaml` describes
+   how.
+4. Put the team, the client ID and the repos of your app into `my-values.yaml`,
+   and install the chart with the settings for testing:
+
+   ```sh
+   helm install logbox chart/logbox --namespace logbox \
+     --values chart/logbox/values-rancher-desktop.yaml --values my-values.yaml
+   ```
+
+With these settings, logbox deletes files after a few minutes. The chart also
+starts a small S3 server in the cluster. Uninstalling the chart deletes that
+server with all its files.
+
+## License
+
+Logbox is licensed under the [Apache License 2.0](LICENSE).
