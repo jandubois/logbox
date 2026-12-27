@@ -130,9 +130,14 @@ const minCookieKey = 32
 // versioningTimeout is for an S3 server that stops answering.
 const versioningTimeout = 30 * time.Second
 
+// githubURL replaces GitHub's own addresses in tests. Don't add a flag or an
+// environment variable for it to logbox, because a wrong value would send the
+// app's credentials to another server.
+var githubURL string
+
 func serve(args []string) error {
 	var storeCfg store.Config
-	var githubCfg github.Config
+	githubCfg := github.Config{APIURL: githubURL, LoginURL: githubURL}
 	var cleanupCfg retention.Config
 	var trustedProxies []netip.Prefix
 	flags := flag.NewFlagSet("logbox serve", flag.ContinueOnError)

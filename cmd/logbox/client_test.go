@@ -25,6 +25,10 @@ import (
 // server in a keychain that exists only in memory.
 const serverEnv = "LOGBOX_TEST_SERVER"
 
+// githubEnv is the URL of the stand-in for GitHub. If it is set, the process ends
+// when its stdin closes, so that it can't outlive a test that crashes.
+const githubEnv = "LOGBOX_TEST_GITHUB"
+
 func TestMain(m *testing.M) {
 	keyring.MockInit() // never use the real keychain
 	server, ok := os.LookupEnv(serverEnv)
@@ -33,6 +37,12 @@ func TestMain(m *testing.M) {
 	}
 	if err := keyring.Set("logbox", server, `{"access_token":"ghu_test"}`); err != nil {
 		panic(err)
+	}
+	if githubURL = os.Getenv(githubEnv); githubURL != "" {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(1)
+		}()
 	}
 	main()
 }
