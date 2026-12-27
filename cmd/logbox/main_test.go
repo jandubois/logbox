@@ -23,6 +23,7 @@ import (
 
 	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/github"
 	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/githubtest"
+	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/retention"
 	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/s3test"
 	"github.com/rancher-sandbox/rancher-desktop-logbox/internal/store"
 )
@@ -49,16 +50,17 @@ func TestCheckTeam(t *testing.T) {
 
 func TestCheckLabels(t *testing.T) {
 	gh := githubtest.Start(t)
-	gh.SetRepos(githubtest.Repo{Name: "acme/one", Labels: []string{"delete logs/now"}}, githubtest.Repo{Name: "acme/two"})
+	gh.SetRepos(githubtest.Repo{Name: "acme/one", Labels: []string{"prune logs/now"}}, githubtest.Repo{Name: "acme/two", Labels: []string{"keep"}})
+	cfg := retention.Config{Repos: []string{"acme/one", "acme/two"}, Rules: retention.Rules{PruneLabel: "prune logs/now", KeepLabel: "keep"}}
 	check := func(apiURL string, want ...string) {
 		t.Helper()
 		var logs bytes.Buffer
 		client := github.New(github.Config{Org: githubtest.Org, ClientID: githubtest.ClientID, PrivateKey: gh.Key, APIURL: apiURL})
-		checkLabels(t.Context(), client, []string{"acme/one", "acme/two"}, "delete logs/now", slog.New(slog.NewJSONHandler(&logs, nil)))
+		checkLabels(t.Context(), client, cfg, slog.New(slog.NewJSONHandler(&logs, nil)))
 		checkLog(t, logs.String(), want...)
 	}
-	check(gh.URL, "ERROR acme/two can't find the delete label")
-	check("http://127.0.0.1:1", "ERROR acme/one can't check", "ERROR acme/two can't check")
+	check(gh.URL, "ERROR acme/one can't find the keep label, so nobody can use it", "ERROR acme/two can't find the prune label, so logbox ignores requests")
+	check("http://127.0.0.1:1", "ERROR acme/one can't check", "ERROR acme/one can't check", "ERROR acme/two can't check", "ERROR acme/two can't check")
 }
 
 func TestCheckVersioning(t *testing.T) {

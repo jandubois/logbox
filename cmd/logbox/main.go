@@ -167,7 +167,8 @@ func serve(args []string) error {
 	clientSecretFile := flags.String("github-client-secret-file", "", "`file` with the GitHub App's client secret (required)")
 	cookieKeyFile := flags.String("cookie-key-file", "", "`file` with at least 32 random bytes for signing cookies (required)")
 	repos := flags.String("github-repos", "", "comma-separated `owner/repo` list whose issues decide when to delete uploads (required)")
-	flags.StringVar(&cleanupCfg.DeleteLabel, "delete-label", "delete-logs", "`name` of the issue label that requests the deletion of all uploads mentioned in the issue, except those that an issue without the label also mentions")
+	flags.StringVar(&cleanupCfg.PruneLabel, "prune-label", "logbox/prune", "`name` of the issue label that requests the deletion of all uploads mentioned in the issue, except those that an issue without the label also mentions")
+	flags.StringVar(&cleanupCfg.KeepLabel, "keep-label", "logbox/keep", "`name` of the issue label that prevents the deletion of all uploads mentioned in the issue, even after the issue is closed; it wins over -prune-label")
 	flags.DurationVar(&cleanupCfg.ClosedLimit, "keep-closed", 90*24*time.Hour, "`time` to keep an upload after all issues that mention it are closed, but at least as long as -keep-unreferenced")
 	flags.DurationVar(&cleanupCfg.UnreferencedLimit, "keep-unreferenced", 7*24*time.Hour, "`time` to keep an upload that isn't mentioned in any issue")
 	flags.DurationVar(&cleanupCfg.Interval, "cleanup-interval", 15*time.Minute, "`time` between cleanup passes")
@@ -197,8 +198,11 @@ func serve(args []string) error {
 	if cleanupCfg.Repos, err = parseRepos(*repos); err != nil {
 		return err
 	}
-	if cleanupCfg.DeleteLabel == "" {
-		return errors.New("-delete-label must not be empty")
+	if cleanupCfg.PruneLabel == "" || cleanupCfg.KeepLabel == "" {
+		return errors.New("-prune-label and -keep-label must not be empty")
+	}
+	if strings.EqualFold(cleanupCfg.PruneLabel, cleanupCfg.KeepLabel) {
+		return errors.New("-prune-label and -keep-label must be different; capital letters don't make a difference")
 	}
 	if cleanupCfg.ClosedLimit <= 0 || cleanupCfg.UnreferencedLimit <= 0 || cleanupCfg.Interval <= 0 {
 		return errors.New("-keep-closed, -keep-unreferenced and -cleanup-interval must be greater than zero")
@@ -234,7 +238,7 @@ func serve(args []string) error {
 	gh := github.New(githubCfg)
 	// Uploads have to work even if GitHub is down, so don't wait for it.
 	go checkTeam(ctx, gh, *team, log)
-	go checkLabels(ctx, gh, cleanupCfg.Repos, cleanupCfg.DeleteLabel, log)
+	go checkLabels(ctx, gh, cleanupCfg, log)
 	go checkVersioning(ctx, st, log)
 	var cleanup sync.WaitGroup
 	cleanup.Go(func() { retention.New(cleanupCfg, st, gh, log).Run(ctx) })
@@ -264,15 +268,20 @@ func checkTeam(ctx context.Context, gh *github.Client, team string, log *slog.Lo
 	log.Info("found the GitHub team", "team", team)
 }
 
-// checkLabels logs an error for each repo without the delete label. Otherwise
-// nobody would notice that a typo makes logbox ignore all requests for deletion.
-func checkLabels(ctx context.Context, gh *github.Client, repos []string, label string, log *slog.Logger) {
-	for _, repo := range repos {
-		log := log.With("repo", repo, "label", label)
-		if ok, err := gh.HasLabel(ctx, repo, label); err != nil {
-			log.Error("can't check whether the repo has the delete label", "error", err)
-		} else if !ok {
-			log.Error("can't find the delete label, so logbox ignores requests for deletion in this repo until the label exists and the GitHub App can read the repo")
+// checkLabels logs an error for each label that a repo doesn't have. Otherwise
+// nobody would notice that a typo makes logbox ignore the label on all issues.
+func checkLabels(ctx context.Context, gh *github.Client, cfg retention.Config, log *slog.Logger) {
+	for _, repo := range cfg.Repos {
+		for _, label := range []struct{ name, missing string }{
+			{cfg.PruneLabel, "can't find the prune label, so logbox ignores requests for deletion in this repo until the label exists and the GitHub App can read the repo"},
+			{cfg.KeepLabel, "can't find the keep label, so nobody can use it to protect uploads in this repo until the label exists and the GitHub App can read the repo"},
+		} {
+			log := log.With("repo", repo, "label", label.name)
+			if ok, err := gh.HasLabel(ctx, repo, label.name); err != nil {
+				log.Error("can't check whether the repo has the label", "error", err)
+			} else if !ok {
+				log.Error(label.missing)
+			}
 		}
 	}
 }

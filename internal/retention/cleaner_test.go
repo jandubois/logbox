@@ -60,7 +60,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	client := github.New(github.Config{Org: githubtest.Org, ClientID: githubtest.ClientID, PrivateKey: f.gh.Key, APIURL: f.gh.URL})
 	f.Cleaner = New(Config{
-		Rules:    Rules{DeleteLabel: "delete-logs", ClosedLimit: 90 * day, UnreferencedLimit: 7 * day},
+		Rules:    Rules{PruneLabel: "logbox/prune", KeepLabel: "logbox/keep", ClosedLimit: 90 * day, UnreferencedLimit: 7 * day},
 		Repos:    []string{"acme/one", "acme/two"},
 		Interval: time.Minute,
 	}, st, client, slog.New(slog.NewJSONHandler(&f.logs, nil)))
@@ -193,12 +193,12 @@ func TestCopiedBucket(t *testing.T) {
 	f.check(t, "summary uploads=1")
 }
 
-func TestLabel(t *testing.T) {
+func TestPruneLabel(t *testing.T) {
 	f := newFixture(t)
 	f.upload(t, 1, 2, 3)
 	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{
 		{Number: 1, Body: id(3)},
-		{Number: 2, Body: id(1), Comments: []string{id(2)}, Labels: []string{"bug", "Delete-Logs"}, ClosedAt: time.Now()},
+		{Number: 2, Body: id(1), Comments: []string{id(2)}, Labels: []string{"bug", "Logbox/Prune"}, ClosedAt: time.Now()},
 	}}, githubtest.Repo{Name: "acme/two"})
 	f.check(t, "summary uploads=3 waiting=2")
 	before := time.Now()
@@ -215,19 +215,37 @@ func TestLabel(t *testing.T) {
 }
 
 // A stranger copies the link from someone else's issue into a comment on an issue
-// that has the label.
-func TestLabelOnOnlyOneIssue(t *testing.T) {
+// that has the prune label.
+func TestPruneLabelOnOnlyOneIssue(t *testing.T) {
 	f := newFixture(t)
 	f.upload(t, 1)
 	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{
 		{Number: 1, Body: id(1)},
-		{Number: 2, Comments: []string{id(1)}, Labels: []string{"delete-logs"}},
+		{Number: 2, Comments: []string{id(1)}, Labels: []string{"logbox/prune"}},
 	}}, githubtest.Repo{Name: "acme/two"})
 	for range 2 {
-		f.check(t, "WARN upload stays despite the delete label, because an issue without the label mentions it", "summary uploads=1")
-		if want := `"uuid":"` + id(1) + `","labelled_issue":"acme/one#2","other_issue":"acme/one#1"`; !strings.Contains(f.logs.String(), want) {
-			t.Errorf("want a warning with %s, got:\n%s", want, &f.logs)
-		}
+		f.checkBlockedPrune(t, `"prune_issue":"acme/one#2","blocking_issue":"acme/one#1","keep_label":false`)
+	}
+}
+
+func TestKeepBlocksPrune(t *testing.T) {
+	f := newFixture(t)
+	f.upload(t, 1)
+	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{
+		{Number: 1, Body: id(1), Labels: []string{"logbox/prune", "logbox/keep"}},
+	}}, githubtest.Repo{Name: "acme/two"})
+	for range 2 {
+		f.checkBlockedPrune(t, `"prune_issue":"acme/one#1","blocking_issue":"acme/one#1","keep_label":true`)
+	}
+}
+
+// checkBlockedPrune runs a pass that has to keep upload 1 and log a warning with
+// these fields.
+func (f *fixture) checkBlockedPrune(t *testing.T, fields string) {
+	t.Helper()
+	f.check(t, "WARN upload stays despite the prune label, because another issue or the keep label prevents the deletion", "summary uploads=1")
+	if want := `"uuid":"` + id(1) + `",` + fields; !strings.Contains(f.logs.String(), want) {
+		t.Errorf("want a warning with %s, got:\n%s", want, &f.logs)
 	}
 	f.checkUploads(t, 1)
 }
@@ -268,12 +286,12 @@ func TestTwoPasses(t *testing.T) {
 }
 
 // Each failure happens on the last page of the last repo, after the pass has
-// already found an upload with a labelled issue.
+// already found an upload whose issue has the prune label.
 func TestNothingIsDeletedAfterAnError(t *testing.T) {
 	f := newFixture(t)
 	f.upload(t, 1)
 	f.gh.SetRepos(
-		githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{{Number: 1, Body: id(1), Labels: []string{"delete-logs"}}}},
+		githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{{Number: 1, Body: id(1), Labels: []string{"logbox/prune"}}}},
 		githubtest.Repo{Name: "acme/two", Issues: []githubtest.Issue{{Number: 1, Comments: []string{"1", "2", "3"}}}})
 	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		t.Errorf("sent a request to another host: %s", r.URL)
@@ -337,7 +355,7 @@ func TestLargePage(t *testing.T) {
 		issues[i] = githubtest.Issue{Number: i + 1, Body: body} // 12 MB in total
 	}
 	issues[99].Body += id(1)
-	issues[99].Labels = []string{"delete-logs"}
+	issues[99].Labels = []string{"logbox/prune"}
 	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: issues}, githubtest.Repo{Name: "acme/two"})
 	f.check(t, "summary uploads=1 waiting=1")
 	f.check(t, "deleted 1: "+reasonLabel+" (acme/one#100)", "summary uploads=1 deleted=1")
@@ -350,7 +368,7 @@ func (f *fixture) labelled(numbers ...int) {
 		body += id(n) + "\n"
 	}
 	f.gh.SetRepos(githubtest.Repo{Name: "acme/one", Issues: []githubtest.Issue{
-		{Number: 1, Body: body, Labels: []string{"delete-logs"}},
+		{Number: 1, Body: body, Labels: []string{"logbox/prune"}},
 	}}, githubtest.Repo{Name: "acme/two"})
 }
 
@@ -375,7 +393,7 @@ func TestInterruptedDeletion(t *testing.T) {
 		t.Errorf("got objects %q, want %q", got, want)
 	}
 
-	// Someone removes the label. That can save only the first upload, because the
+	// Someone deletes the issue. That can save only the first upload, because the
 	// data of the others is gone.
 	f.refuse = nil
 	f.gh.SetRepos(githubtest.Repo{Name: "acme/one"}, githubtest.Repo{Name: "acme/two"})

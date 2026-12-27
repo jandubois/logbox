@@ -65,7 +65,8 @@ spec:
             - -github-private-key-file=/etc/logbox/private-key.pem
             - -github-client-secret-file=/etc/logbox/client-secret
             - -cookie-key-file=/etc/logbox/cookie-key
-            - {{ printf "-delete-label=%s" .Values.retention.deleteLabel | quote }}
+            - {{ printf "-prune-label=%s" .Values.retention.pruneLabel | quote }}
+            - {{ printf "-keep-label=%s" .Values.retention.keepLabel | quote }}
             - -keep-closed={{ .Values.retention.keepClosed }}
             - -keep-unreferenced={{ .Values.retention.keepUnreferenced }}
             - -cleanup-interval={{ .Values.retention.cleanupInterval }}

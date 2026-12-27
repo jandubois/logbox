@@ -138,10 +138,10 @@ func (c *Cleaner) apply(ctx context.Context, uploads []store.Upload, mentions ma
 				reason = reasonInterrupted
 			}
 		case reason == "":
-			if i := slices.IndexFunc(mentions[upload.ID], c.cfg.labelled); i >= 0 {
+			if i := slices.IndexFunc(mentions[upload.ID], c.cfg.prunes); i >= 0 {
 				// Otherwise the team would believe that the upload is gone.
-				c.log.Warn("upload stays despite the delete label, because an issue without the label mentions it",
-					"uuid", upload.ID, "labelled_issue", mentions[upload.ID][i].String(), "other_issue", issue.String())
+				c.log.Warn("upload stays despite the prune label, because another issue or the keep label prevents the deletion",
+					"uuid", upload.ID, "prune_issue", mentions[upload.ID][i].String(), "blocking_issue", issue.String(), "keep_label", c.cfg.keeps(*issue))
 			}
 			continue
 		default:

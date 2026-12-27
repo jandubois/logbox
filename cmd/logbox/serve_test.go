@@ -31,7 +31,8 @@ func TestServe(t *testing.T) {
 		closedLong   = "00000000-0000-4000-8000-000000000002"
 		closedShort  = "00000000-0000-4000-8000-000000000003"
 		open         = "00000000-0000-4000-8000-000000000004"
-		labelled     = "00000000-0000-4000-8000-000000000005"
+		pruned       = "00000000-0000-4000-8000-000000000005"
+		kept         = "00000000-0000-4000-8000-000000000006"
 	)
 	s3, gh := s3test.Start(t), githubtest.Start(t)
 	now := time.Now()
@@ -40,7 +41,8 @@ func TestServe(t *testing.T) {
 		closedLong:   96 * time.Hour,
 		closedShort:  96 * time.Hour,
 		open:         96 * time.Hour,
-		labelled:     time.Hour, // only the label can delete it
+		pruned:       time.Hour,      // only the prune label can delete it
+		kept:         96 * time.Hour, // only the keep label can save it
 	} {
 		s3.Put(t, "uploads/"+id+"/data", "x")
 		s3.Put(t, "uploads/"+id+"/info.json", `{"uploaded_at":"`+now.Add(-age).Format(time.RFC3339)+`"}`)
@@ -48,13 +50,14 @@ func TestServe(t *testing.T) {
 	// setIssues replaces all issues. Its parameters are for the issue that mentions
 	// the live upload. The test uploads that one to the server later.
 	setIssues := func(live string, liveLabels ...string) {
-		gh.SetRepos(githubtest.Repo{Name: "acme/one", Labels: []string{"purge"}, Issues: []githubtest.Issue{
+		gh.SetRepos(githubtest.Repo{Name: "acme/one", Labels: []string{"purge", "archive"}, Issues: []githubtest.Issue{
 			{Number: 1, Body: closedLong, ClosedAt: now.Add(-72 * time.Hour)},
 			{Number: 2, Body: closedShort, ClosedAt: now.Add(-36 * time.Hour)},
 			{Number: 3, Body: live, Labels: liveLabels},
-		}}, githubtest.Repo{Name: "acme/two", Labels: []string{"purge"}, Issues: []githubtest.Issue{
+		}}, githubtest.Repo{Name: "acme/two", Labels: []string{"purge", "archive"}, Issues: []githubtest.Issue{
 			{Number: 1, Body: open},
-			{Number: 2, Body: labelled, Labels: []string{"purge"}},
+			{Number: 2, Body: pruned, Labels: []string{"purge"}},
+			{Number: 3, Body: kept, Labels: []string{"archive"}, ClosedAt: now.Add(-72 * time.Hour)},
 		}})
 	}
 	setIssues("")
@@ -86,7 +89,7 @@ func TestServe(t *testing.T) {
 		"-github-team", githubtest.Org+"/"+githubtest.Team, "-github-repos", "acme/one,acme/two", "-github-client-id", githubtest.ClientID,
 		"-github-private-key-file", filepath.Join(dir, "private"), "-github-client-secret-file", filepath.Join(dir, "client"),
 		"-cookie-key-file", filepath.Join(dir, "cookie"),
-		"-delete-label", "purge", "-keep-closed", "48h", "-keep-unreferenced", "24h", "-cleanup-interval", "100ms")
+		"-prune-label", "purge", "-keep-label", "archive", "-keep-closed", "48h", "-keep-unreferenced", "24h", "-cleanup-interval", "100ms")
 	cmd.Env = append(cmd.Env, githubEnv+"="+gh.URL)
 	if _, err := cmd.StdinPipe(); err != nil { // stays open until the process ends
 		t.Fatal(err)
@@ -157,7 +160,7 @@ func TestServe(t *testing.T) {
 	link := strings.TrimSpace(request("octocat", http.MethodPut, publicURL+"/app.log", "hello", http.StatusCreated))
 	live := strings.TrimPrefix(link, publicURL+"/")
 	setIssues(live)
-	waitFor("the first deletions", func() bool { return left(closedShort, open, live) })
+	waitFor("the first deletions", func() bool { return left(closedShort, open, kept, live) })
 	if got := request("octocat", http.MethodGet, link, "", http.StatusOK); got != "hello" {
 		t.Errorf("downloaded %q, want %q", got, "hello")
 	}
@@ -165,7 +168,7 @@ func TestServe(t *testing.T) {
 	request("octocat", http.MethodGet, link, "", http.StatusForbidden)
 
 	setIssues(live, "purge")
-	waitFor("the deletion of the live upload", func() bool { return left(closedShort, open) })
+	waitFor("the deletion of the live upload", func() bool { return left(closedShort, open, kept) })
 	request("hubot", http.MethodGet, link, "", http.StatusGone)
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -175,8 +178,8 @@ func TestServe(t *testing.T) {
 	if err := cmd.Wait(); err != nil || stderr.Len() > 0 {
 		t.Errorf("got %v and stderr %q, want status 0 and empty stderr", err, stderr)
 	}
-	if !left(closedShort, open) {
-		t.Errorf("the bucket has %q, want only the uploads %s and %s", s3.List(t), closedShort, open)
+	if !left(closedShort, open, kept) {
+		t.Errorf("the bucket has %q, want only the uploads %s, %s and %s", s3.List(t), closedShort, open, kept)
 	}
 	var problems strings.Builder
 	for line := range strings.Lines(stdout.String()) {

@@ -4,7 +4,7 @@ Logs can contain passwords and details about internal networks, but anyone can
 download a file that is attached to a public GitHub issue. With logbox, users
 upload the file to a server instead and put a link to it in their issue. Only
 members of one GitHub team can download the file. Logbox deletes it some time
-after the issue is closed.
+after the issue is closed, unless a label on the issue tells it to keep the file.
 
 ## Upload a file
 
@@ -47,23 +47,36 @@ applies the first rule that matches:
 
 | The file is mentioned in | Logbox deletes it |
 |---|---|
-| only issues with the label `delete-logs` | within about 30 minutes |
+| at least one issue with the label `logbox/keep` | not while the issue has the label |
+| only issues with the label `logbox/prune` | within about 30 minutes |
 | an open issue | not yet |
 | closed issues only | 90 days after the last of them was closed, but at the earliest 7 days after the upload |
 | no issue | 7 days after the upload |
 
-These are the default times. The server's operator can change them.
+These are the default times and labels. The server's operator can change them.
 
 - Pull requests count as issues. A mention counts in the description and in the
   comments, but not in a code review.
-- If only some of the issues that mention the file have the label, logbox ignores
-  the issues with the label and applies the other rules to the rest. For example,
-  the file stays while an issue without the label is open, no matter who put the
-  link there. To have the file deleted, add the label to that issue too, or
-  remove the link from it. The log of the server has a warning that names one
-  issue with the label and one without it.
-- The label also applies to files that somebody adds to the issue later. To send
-  logs again, open a new issue.
+- To keep a file for longer, add `logbox/keep` to an issue that mentions it. The
+  file then stays even if the issue was closed long ago. This label always wins
+  over `logbox/prune`, whether both are on the same issue or on different ones.
+- A kept file stays until somebody removes the label, or the link to the file,
+  from the issue. After that, the other rules apply again. So if the issue was
+  closed long ago, logbox deletes the file within about 30 minutes.
+- Kept files count towards the limit for the total size of all files. When the
+  files reach that limit, logbox refuses new uploads. So remove the label when you
+  no longer need the file.
+- If only some of the issues that mention the file have the label `logbox/prune`,
+  logbox ignores the issues with the label and applies the other rules to the
+  rest. For example, the file stays while an issue without the label is open, no
+  matter who put the link there. To have the file deleted, add the label to that
+  issue too, or remove the link from it.
+- If a file stays even though an issue that mentions it has the label
+  `logbox/prune`, the log of the server has a warning. Its `blocking_issue` is an
+  issue that prevents the deletion, and `keep_label` is true if that issue has the
+  label `logbox/keep`.
+- Both labels also apply to files that somebody adds to the issue later. If the
+  issue has the label `logbox/prune`, open a new issue to send logs again.
 - After the deletion, the link tells team members when and why logbox deleted the
   file.
 
@@ -118,7 +131,7 @@ comments on `serviceAccount` and `s3.secretName` in `values.yaml` describe both.
 3. Create a client secret and a private key for the app. Store both in a
    Kubernetes secret, together with a random key for cookies. The comment on
    `github.secretName` in `values.yaml` has the commands.
-4. Create the label `delete-logs` in each of the repos.
+4. Create the labels `logbox/prune` and `logbox/keep` in each of the repos.
 
 Logbox only reads from GitHub. It doesn't change issues or labels.
 
@@ -183,7 +196,7 @@ for a moment. But look into these messages if they keep coming back:
 |---|---|
 | `can't read the issues, so this pass doesn't delete any complete uploads` | Check the names in `github.repos`, and whether the GitHub App can read these repos. |
 | `can't list the uploads` or `can't delete upload` | Check the bucket and the permissions for it. |
-| `upload refused, because the storage is full` | Raise `limits.maxTotalGiB`, or shorten `retention.keepClosed` or `retention.keepUnreferenced`. |
+| `upload refused, because the storage is full` | Raise `limits.maxTotalGiB`, shorten `retention.keepClosed` or `retention.keepUnreferenced`, or remove the label `logbox/keep` from issues whose files you no longer need. |
 | `login failed` | Check the client secret of the GitHub App. |
 
 `https://logs.example.com/healthz` answers `ok` as long as the server runs. It

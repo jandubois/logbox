@@ -8,12 +8,15 @@ Check its log after the start:
   doesn't check the client secret at the start, so download an upload to test
   the login. If logbox can't read the team, it logs an error, and downloads
   fail.
-- "can't find the delete label" means that logbox ignores requests for deletion
-  in that repo until you create the label or give the GitHub App access to the
-  repo. If the label exists, logbox doesn't log anything about it.
-- "upload stays despite the delete label" means that another issue without the
-  label mentions the upload. To have it deleted, add the label to that issue too,
-  or remove the link from it.
+- "can't find the prune label" means that logbox ignores requests for deletion in
+  that repo. "can't find the keep label" means that nobody can use that label to
+  protect uploads there. Create the label or give the GitHub App access to the
+  repo. If a label exists, logbox doesn't log anything about it.
+- "upload stays despite the prune label" means that the issue in "blocking_issue"
+  prevents the deletion. What you can do to have the upload deleted depends on
+  "keep_label". If it is true, remove the label "{{ .Values.retention.keepLabel }}" from that
+  issue. If it is false, add the label "{{ .Values.retention.pruneLabel }}" to that issue, or
+  remove the link from it.
 - A warning about versioning means that S3 may keep copies of deleted uploads. An
   error means that logbox couldn't check the bucket.
 {{- if not .Values.trustedProxies }}
@@ -24,7 +27,7 @@ failed logins. One stranger can use them up and lock everyone out.
 {{- if .Values.retention.dryRun }}
 
 WARNING: retention.dryRun is on, so logbox only logs what it would delete. It keeps
-all uploads, even those in issues with the label "{{ .Values.retention.deleteLabel }}".
+all uploads, even those in issues with the label "{{ .Values.retention.pruneLabel }}".
 {{- end }}
 {{- if .Values.testStorage.enabled }}
 

@@ -147,7 +147,13 @@ retention:
   # Logbox deletes an upload if all issues that mention it have the label.
   # Otherwise the issues without the label decide, and logbox logs a warning as
   # long as the upload stays. Create the label in each repo.
-  deleteLabel: delete-logs
+  pruneLabel: logbox/prune
+  # This label on an issue prevents the deletion of all uploads mentioned in it,
+  # even after the issue is closed. It wins over pruneLabel, whether that is on
+  # the same issue or on another one. When somebody removes the label, the other
+  # rules apply again. The uploads that it protects count towards
+  # limits.maxTotalGiB. Create this label in each repo too.
+  keepLabel: logbox/keep
   # Time to keep an upload after all issues that mention it are closed. Logs may
   # also be added to an issue that was closed long ago, so logbox always waits
   # until the upload itself is older than keepUnreferenced. The default is 90
@@ -158,7 +164,7 @@ retention:
   keepUnreferenced: 168h
   # Time between two cleanup passes. When an upload is due for deletion, logbox
   # waits for the next pass to confirm it. So it can take two of these intervals
-  # until the deleteLabel has an effect.
+  # until the pruneLabel has an effect.
   cleanupInterval: 15m
 
 # ---------------------------------------------------------------------------
